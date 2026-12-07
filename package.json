@@ -1,0 +1,20 @@
+{
+  "name": "vimpel",
+  "version": "1.0.0",
+  "description": "a standalone web chat app for an AI assistant, terminal UI + python backend",
+  "type": "module",
+  "scripts": {
+    "dev:server": "cd backend && python -m backend.server",
+    "dev:tui": "cd src && node --loader ts-node/esm index.ts"
+  },
+  "keywords": ["chat", "ai", "tui", "terminal"],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@earendil-works/pi-tui": "^1.4.0"
+  },
+  "devDependencies": {
+    "ts-node": "^10.9.2",
+    "typescript": "^5.4.0"
+  }
+}

@@ -1,0 +1,377 @@
+import {
+  CURSOR_MARKER,
+  truncateToWidth,
+  visibleWidth,
+  type Component,
+  type Focusable,
+} from "@earendil-works/pi-tui";
+import { titleLine, MARK_ON, MARK_OFF } from "./style.ts";
+import {
+  chatBarBottomRule,
+  chatBarHint,
+  chatBarPlaceholder,
+  chatBarRightText,
+  chatBarRule,
+  type ChatBarState,
+} from "./chatbar.ts";
+
+const MAX_ROWS = 8;
+const MENU_ROWS = 5;
+const PASTE_THRESHOLD = 50;
+
+export function normalizeKey(data: string): string {
+  const m = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/.exec(data);
+  if (!m) return data;
+  if (m[3] === "3") return "";
+  const code = Number(m[1]);
+  const mods = m[2] ? Number(m[2]) - 1 : 0;
+  if (!mods) {
+    if (code === 27) return "\x1b";
+    if (code === 13) return "\r";
+    if (code === 9) return "\t";
+    if (code === 127) return "\x7f";
+    return data;
+  }
+  if (code === 127 && (mods & 4)) return "\x17";
+  if (mods & 4) return String.fromCharCode(code & 31);
+  if (mods & 2) return "\x1b" + String.fromCharCode(code);
+  return data;
+}
+
+export interface Suggestion {
+  label: string;
+  value: string;
+  description?: string;
+}
+
+export interface Overlay {
+  render(width: number): string[];
+  handleInput(data: string): void;
+}
+
+export interface ComposerOptions {
+  state: ChatBarState;
+  borderColor: () => (s: string) => string;
+  suggest?: (token: string, start: number) => Suggestion[];
+  commandHint?: (name: string) => string;
+}
+
+const COMMAND_ICON = "⌘";
+
+function withCursor(s: string, col: number): string {
+  return s.slice(0, col) + CURSOR_MARKER + "\x1b[5m▏\x1b[25m" + s.slice(col);
+}
+
+const cyan = (s: string) => `\x1b[36m${s}\x1b[39m`;
+const bold = (s: string) => `\x1b[1m${s}\x1b[22m`;
+const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
+
+export class Composer implements Component, Focusable {
+  focused = false;
+  onSubmit?: (text: string) => void | Promise<void>;
+
+  private text = "";
+  private cursor = 0;
+  private state: ChatBarState;
+  private borderColor: () => (s: string) => string;
+  private suggest?: (token: string, start: number) => Suggestion[];
+  private commandHint?: (name: string) => string;
+  private overlay: Overlay | null = null;
+  private menuIndex = 0;
+  private dismissedFor: string | null = null;
+  private pasteFlashAt = 0;
+  private pasteChars = 0;
+  private lastWidth = 80;
+
+  constructor(opts: ComposerOptions) {
+    this.state = opts.state;
+    this.borderColor = opts.borderColor;
+    this.suggest = opts.suggest;
+    this.commandHint = opts.commandHint;
+  }
+
+  // ---- Editor-compatible API ----
+  getText(): string { return this.text; }
+  setText(t: string) { this.text = t; this.cursor = t.length; }
+  setAutocompleteProvider(_p: unknown) {}
+  setAutocompleteMaxVisible(_n: number) {}
+
+  // ---- overlay (pickers) ----
+  setOverlay(o: Overlay | null) { this.overlay = o; }
+
+  // ---- suggestions ----
+  private active(): { token: string; start: number } | null {
+    const before = this.text.slice(0, this.cursor);
+    const m = /(^|\s)(\S*)$/.exec(before);
+    if (!m || !m[2]) return null;
+    return { token: m[2], start: before.length - m[2].length };
+  }
+
+  private matches(): Suggestion[] {
+    if (!this.suggest || this.overlay || this.text.includes("\n")) return [];
+    const a = this.active();
+    if (!a) return [];
+    if (this.dismissedFor === this.text) return [];
+    return this.suggest(a.token, a.start);
+  }
+
+  // ---- editing ----
+  private insert(s: string) {
+    this.text = this.text.slice(0, this.cursor) + s + this.text.slice(this.cursor);
+    this.cursor += s.length;
+    if (s.length > PASTE_THRESHOLD) {
+      this.pasteFlashAt = Date.now();
+      this.pasteChars = s.length;
+    }
+  }
+
+  private lineStart(): number {
+    return this.text.lastIndexOf("\n", this.cursor - 1) + 1;
+  }
+
+  private lineEnd(): number {
+    const i = this.text.indexOf("\n", this.cursor);
+    return i < 0 ? this.text.length : i;
+  }
+
+  private layout(w: number): { rows: { start: number; text: string }[]; row: number; col: number } {
+    const rows: { start: number; text: string }[] = [];
+    let offset = 0;
+    for (const logical of this.text.split("\n")) {
+      if (logical.length === 0) rows.push({ start: offset, text: "" });
+      for (let i = 0; i < logical.length; i += w) {
+        rows.push({ start: offset + i, text: logical.slice(i, i + w) });
+      }
+      offset += logical.length + 1;
+    }
+    let row = 0;
+    rows.forEach((r, i) => { if (r.start <= this.cursor) row = i; });
+    return { rows, row, col: this.cursor - rows[row].start };
+  }
+
+  private moveLine(dir: -1 | 1, w: number) {
+    const { rows, row, col } = this.layout(w);
+    const target = Math.max(0, Math.min(rows.length - 1, row + dir));
+    this.cursor = rows[target].start + Math.min(col, rows[target].text.length);
+  }
+
+  private deleteWordBack() {
+    let i = this.cursor;
+    while (i > 0 && /\s/.test(this.text[i - 1])) i--;
+    while (i > 0 && !/\s/.test(this.text[i - 1])) i--;
+    this.text = this.text.slice(0, i) + this.text.slice(this.cursor);
+    this.cursor = i;
+  }
+
+  private layoutWidth(): number {
+    return Math.max(1, this.lastWidth - 4);
+  }
+
+  private pasteBuf: string | null = null;
+
+  handleInput(raw: string) {
+    const before = this.text;
+    this.feed(raw);
+    if (this.text !== before) this.menuIndex = 0;
+  }
+
+  private feed(data: string) {
+    const START = "\x1b[200~", END = "\x1b[201~";
+    let rest = data;
+    if (this.pasteBuf === null) {
+      const at = rest.indexOf(START);
+      if (at < 0) { this.route(rest); return; }
+      if (at > 0) this.route(rest.slice(0, at));
+      this.pasteBuf = "";
+      rest = rest.slice(at + START.length);
+    }
+    const end = rest.indexOf(END);
+    if (end < 0) { this.pasteBuf += rest; return; }
+    this.pasteBuf += rest.slice(0, end);
+    const pasted = this.pasteBuf;
+    this.pasteBuf = null;
+    this.insertPaste(pasted);
+    const after = rest.slice(end + END.length);
+    if (after) this.feed(after);
+  }
+
+  private insertPaste(t: string) {
+    if (this.overlay) return;
+    const clean = t.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+    if (clean) this.insert(clean);
+  }
+
+  private route(raw: string) {
+    const data = normalizeKey(raw);
+
+    if (this.overlay) { this.overlay.handleInput(data); return; }
+
+    const items = this.matches();
+    const a = this.active();
+    if (items.length && a) {
+      const sel = Math.min(this.menuIndex, items.length - 1);
+      const pick = items[sel];
+      if (data === "\x1b[A") { this.menuIndex = (sel - 1 + items.length) % items.length; return; }
+      if (data === "\x1b[B") { this.menuIndex = (sel + 1) % items.length; return; }
+      if (data === "\t" || (data === "\r" && a.token !== pick.value)) {
+        this.text = this.text.slice(0, a.start) + pick.value + this.text.slice(this.cursor);
+        this.cursor = a.start + pick.value.length;
+        return;
+      }
+      if (data === "\x1b") { this.dismissedFor = this.text; return; }
+    }
+
+    if (data === "\r") {
+      void this.onSubmit?.(this.text);
+      return;
+    }
+    if (data === "\x1b\r" || data === "\n") {
+      this.insert("\n");
+      return;
+    }
+    if (data === "\x1b\x7f" || data === "\x1b\b") {
+      this.deleteWordBack();
+      return;
+    }
+    if (data === "\x7f" || data === "\b") {
+      if (this.cursor > 0) {
+        this.text = this.text.slice(0, this.cursor - 1) + this.text.slice(this.cursor);
+        this.cursor--;
+      }
+      return;
+    }
+    if (data === "\x1b[3~") {
+      this.text = this.text.slice(0, this.cursor) + this.text.slice(this.cursor + 1);
+      return;
+    }
+    if (data === "\x1b[D") { this.cursor = Math.max(0, this.cursor - 1); return; }
+    if (data === "\x1b[C") { this.cursor = Math.min(this.text.length, this.cursor + 1); return; }
+    if (data === "\x1b[A" || data === "\x1b[B") {
+      this.moveLine(data === "\x1b[A" ? -1 : 1, this.layoutWidth());
+      return;
+    }
+    if (data === "\x1b[H" || data === "\x01") { this.cursor = this.lineStart(); return; }
+    if (data === "\x1b[F" || data === "\x05") { this.cursor = this.lineEnd(); return; }
+    if (data === "\x15") {
+      const s = this.lineStart();
+      this.text = this.text.slice(0, s) + this.text.slice(this.cursor);
+      this.cursor = s;
+      return;
+    }
+    if (data === "\x17") { this.deleteWordBack(); return; }
+    if (data.startsWith("\x1b") || data === "\t") return;
+
+    const clean = data.replace(/\r\n?/g, "\n").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "");
+    if (clean) this.insert(clean);
+  }
+
+  private renderMenu(width: number, items: Suggestion[]): string[] {
+    const sel = Math.min(this.menuIndex, items.length - 1);
+    const tok = this.active()?.token ?? "";
+    const title = tok.startsWith("@") ? "files" : tok.startsWith("/") ? "commands" : "suggestions";
+    const out: string[] = [];
+    out.push(titleLine(title, `${sel + 1}/${items.length}`, width));
+
+    const start = Math.max(0, Math.min(sel - Math.floor(MENU_ROWS / 2), items.length - MENU_ROWS));
+    const end = Math.min(items.length, start + MENU_ROWS);
+    const labelW = Math.min(24, Math.max(...items.slice(start, end).map((s) => visibleWidth(s.label))));
+
+    for (let i = start; i < end; i++) {
+      const it = items[i];
+      const selected = i === sel;
+      const labelText = truncateToWidth(it.label, labelW);
+      const label = selected ? bold(cyan(labelText)) : labelText;
+      const pad = " ".repeat(Math.max(0, labelW - visibleWidth(labelText)));
+      const descW = Math.max(0, width - 2 - labelW - 2);
+      const desc = it.description ? dim(truncateToWidth(it.description, descW)) : "";
+      out.push(truncateToWidth((selected ? MARK_ON : MARK_OFF) + label + pad + (desc ? "  " + desc : ""), width));
+    }
+    return out;
+  }
+
+  private bottomRule(width: number, right: string, edge: (s: string) => string): string {
+    let segs = [...this.state.getBottomSegs()].sort((a, b) => a.p - b.p);
+    const vis = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length;
+    const segsText = () => segs.map((x) => x.t).join(dim(" · "));
+    const need = () => 4 + (segs.length ? vis(segsText()) + 1 : 0) + (right ? vis(right) + 1 : 0);
+    while (segs.length && need() > width) segs.pop();
+    const rightPart = right && need() <= width ? right : "";
+    const head = segs.length ? edge("─ ") + segsText() + edge(" ") : "";
+    const used = (head ? vis(head) : 0) + (rightPart ? vis(rightPart) + 1 : 0);
+    const dashes = edge("─".repeat(Math.max(0, width - used)));
+    return head + dashes + (rightPart ? edge(" ") + rightPart : "");
+  }
+
+  render(width: number): string[] {
+    this.lastWidth = width;
+    const edge = this.borderColor();
+    const contentW = Math.max(1, width - 2);
+    const { rows, row, col } = this.layout(contentW);
+
+    const winStart = rows.length > MAX_ROWS
+      ? Math.min(Math.max(0, row - MAX_ROWS + 1), rows.length - MAX_ROWS)
+      : 0;
+    const visible = rows.slice(winStart, winStart + MAX_ROWS);
+    const hidden = rows.length - visible.length;
+
+    const lines: string[] = [];
+
+    const right = chatBarRightText({
+      text: this.text,
+      hidden: Math.max(0, hidden),
+      imageCount: this.state.getImages().length,
+      width,
+      now: Date.now(),
+      pasteFlashAt: this.pasteFlashAt,
+      pasteChars: this.pasteChars,
+    });
+    if (this.overlay) {
+      lines.push(...this.overlay.render(width));
+    } else {
+      const items = this.matches();
+      if (items.length && this.focused) lines.push(...this.renderMenu(width, items));
+    }
+
+    const completing = this.active()?.token.startsWith("@") ?? false;
+    const grey = !!this.overlay && !(this.text.startsWith("/") || completing);
+    const ink = grey ? dim : (s: string) => s;
+    const ruleFn = grey ? dim : edge;
+
+    lines.push(ruleFn("─".repeat(width)));
+
+    if (!this.text) {
+      const hint = chatBarPlaceholder(contentW) || chatBarHint(contentW);
+      const shown = this.focused && !grey ? withCursor(hint, 0) : hint;
+      lines.push(truncateToWidth(ink("> " + shown), width));
+    } else {
+      const isCmd = this.text.startsWith("/");
+      visible.forEach((r, i) => {
+        const first = winStart + i === 0;
+        const isCursorRow = winStart + i === row;
+        let body = r.text;
+        let lead = "  ";
+        let cursorCol = col;
+        if (first && isCmd && body.startsWith("/")) {
+          body = COMMAND_ICON + " " + body.slice(1);
+          lead = "";
+          if (col >= 1) cursorCol = col + 1;
+          const name = this.text.slice(1);
+          const hint = this.commandHint?.(name) ?? "";
+          if (hint && /^[^\s]+$/.test(name)) body += "  " + dim(hint);
+        } else if (first) {
+          lead = "> ";
+        }
+        if (isCursorRow && this.focused && !grey) {
+          body = withCursor(body, cursorCol);
+        }
+        lines.push(truncateToWidth(ink(lead + body), width));
+      });
+    }
+
+    lines.push(this.bottomRule(width, right, ruleFn));
+    return lines;
+  }
+
+  invalidate() {}
+}
+
