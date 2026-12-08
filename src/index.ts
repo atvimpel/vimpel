@@ -605,7 +605,7 @@ function openTier() {
   const current = usage.getTier().id;
   view.status.setMode("PICKER");
   openPicker({
-    tui, above: editor, title: "plan - staff account",
+    tui, above: editor, title: "insights",
     items: TIERS.map((t) => ({
       value: t.id,
       label: t.id === current ? `${t.name} · current` : t.name,

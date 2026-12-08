@@ -9,11 +9,11 @@ const dimC = dim, boldC = bold, cyanC = cyan, yellowC = sgr(33, 39), redC = sgr(
 
 export interface Tier { id: string; name: string; blurb: string; five: number; week: number; session: number; off?: boolean; }
 export const TIERS: Tier[] = [
-  { id: "pole",     name: "Pole",     blurb: "[free/mo] free tier - experiment with vimpel",      five: 900_000,  week: 7_200_000, session: 500_000 },
-  { id: "pennant",  name: "Pennant",  blurb: "[£4/mo]   get more from vimpel - code, organise and research",     five: 3_000_000,  week: 24_000_000, session: 2_000_000 },
-  { id: "flagship", name: "Flagship", blurb: "[£8/mo]   get even more vimpel - priority and higher limits",               five: 9_000_000,  week: 72_000_000, session: 6_600_000 },
-  { id: "armada",   name: "Armada",   blurb: "[£12/mo]  get even even more from vimpel - higher limits and highest priority",        five: 24_000_000, week: 192_000_000, session: 16_000_000 },
-  { id: "off",      name: "Off",      blurb: "          staff account - turn off usage limits",                    five: 0, week: 0, session: 0, off: true },
+  { id: "pole",     name: "low",     blurb: "experiment with vimpel",      five: 900_000,  week: 7_200_000, session: 500_000 },
+  { id: "pennant",  name: "medium",  blurb: "more coding, organisation and research",     five: 3_000_000,  week: 24_000_000, session: 2_000_000 },
+  { id: "flagship", name: "high", blurb: "even higher limits",               five: 9_000_000,  week: 72_000_000, session: 6_600_000 },
+  { id: "armada",   name: "xhigh",   blurb: "highest limits",        five: 24_000_000, week: 192_000_000, session: 16_000_000 },
+  { id: "off",      name: "off",      blurb: "turn off usage insights",                    five: 0, week: 0, session: 0, off: true },
 ];
 export const DEFAULT_TIER = "pole";
 export function tierById(id: string | null | undefined): Tier {
