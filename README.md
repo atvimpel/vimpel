@@ -1,6 +1,6 @@
 # vimpel
 
-a standalone web chat app for an AI assistant, terminal UI + python backend
+a standalone cli chat app for an AI assistant, terminal UI + python backend
 
 ## structure
 
