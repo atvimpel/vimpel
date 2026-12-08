@@ -11,20 +11,20 @@ export interface EffortDef {
 }
 
 export const EFFORTS: EffortDef[] = [
-  { v: 1, name: "Low", sub: "Quick answers, light reasoning" },
-  { v: 2, name: "Medium", sub: "Balanced for most chats", rec: true },
-  { v: 3, name: "High", sub: "Careful, deeper reasoning" },
-  { v: 4, name: "Extra", sub: "Deeper reasoning than high", warn: "uses more of your budget" },
-  { v: 5, name: "Hypercode", sub: "Maximum effort for hard problems", warn: "uses more of your budget" },
+  { v: 1, name: "Low", sub: "quick answers, light thinking" },
+  { v: 2, name: "Mid", sub: "balanced for most chats, easy does it", rec: true },
+  { v: 3, name: "Intense", sub: "dig in, think harder" },
+  { v: 4, name: "Extra", sub: "go deeper than you've ever gone", warn: "uses more of your budget" },
+  { v: 5, name: "Hypercode", sub: "full send, uses more of your budget" },
 ];
 
-export const EFFORT_NAMES = ["Low", "Medium", "High", "Extra", "Hypercode"] as const;
+export const EFFORT_NAMES = ["Low", "Mid", "Intense", "Extra", "Hypercode"] as const;
 export const EFFORT_SUBS = [
-  "Quick answers, light reasoning",
-  "Balanced for most chats",
-  "Careful, deeper reasoning",
-  "Deeper reasoning than high",
-  "Maximum effort for hard problems",
+  "quick answers, light thinking",
+  "balanced for most chats, easy does it",
+  "dig in, think harder",
+  "go deeper than you've ever gone",
+  "full send, uses more of your budget",
 ] as const;
 
 export const EFFORT_REASONING: (string | null)[] = [null, "low", "medium", "high", "high", "max"];
@@ -44,7 +44,7 @@ export function effortName(level: unknown): string {
 }
 
 export function effortSub(level: unknown): string {
-  return stopFor(level)?.sub ?? "Quick answers, light reasoning";
+  return stopFor(level)?.sub ?? "quick answers, light thinking";
 }
 
 export function effortReasoning(level: unknown): string | null {
@@ -70,7 +70,7 @@ export function parseEffort(input: string): EffortLevel | null {
   const byName: Record<string, EffortLevel> = {
     low: 1,
     medium: 2, med: 2, mid: 2, balanced: 2,
-    high: 3,
+    high: 3, intense: 3,
     extra: 4,
     hypercode: 5, hyper: 5, max: 5, maximum: 5,
   };

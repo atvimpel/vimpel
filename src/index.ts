@@ -119,11 +119,12 @@ class OcScrollableChat implements Component {
   render(width: number): string[] {
     const lines = view.render(width);
     const h = Math.max(1, ocViewportH);
-    if (ocScrollStick || !ocScrollMode) {
+    if (ocScrollStick) {
       ocScrollTop = Math.max(0, lines.length - h);
       return lines.slice(ocScrollTop);
     }
     ocScrollTop = Math.min(Math.max(0, ocScrollTop), Math.max(0, lines.length - 1));
+    if (ocScrollTop >= Math.max(0, lines.length - h)) ocScrollStick = true;
     return lines.slice(ocScrollTop, ocScrollTop + h);
   }
   invalidate() { view.invalidate?.(); }
@@ -131,6 +132,7 @@ class OcScrollableChat implements Component {
   scrollHalf(dir: number) { this.scrollBy(dir * Math.max(1, Math.floor(ocViewportH / 2))); }
   scrollToTop() { ocScrollMode = true; ocScrollStick = false; ocScrollTop = 0; tui.requestRender(); }
   scrollToBottom() { ocScrollMode = false; ocScrollStick = true; tui.requestRender(); }
+  wheelBy(n: number) { ocScrollStick = false; ocScrollTop = Math.max(0, ocScrollTop + n); tui.requestRender(); }
   enter() { ocScrollMode = true; ocScrollStick = false; view.showToast("scroll mode · j/k · Ctrl-d/u · gg/G · q to type"); tui.requestRender(); }
   exit() { this.scrollToBottom(); }
   handleKey(key: string): boolean {
@@ -153,6 +155,21 @@ function ocUpdateViewport() {
   ocViewportH = Math.max(5, h - 8);
 }
 function ocEnterScrollMode() { ocScrollableChat.enter(); }
+let nativeScroll = false;
+function toggleNativeScroll() {
+  if (!process.stdout.isTTY) return view.showToast("not a terminal");
+  if (!nativeScroll) {
+    nativeScroll = true;
+    process.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?1049l");
+    view.showToast("terminal scrollback on · /scroll to return");
+  } else {
+    nativeScroll = false;
+    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+    ocScrollableChat.scrollToBottom();
+    view.showToast("internal scrolling on");
+  }
+  tui.requestRender(true);
+}
 function ocExitScrollMode() { ocScrollableChat.exit(); }
 
 const editor = new Composer({
@@ -413,24 +430,25 @@ function quit() {
 function refocusEditor() {
   view.status.setMode(busy ? "BUSY" : "IDLE");
   tui.setFocus(editor);
+
+}
+
 if (process.stdin.isTTY) {
   process.stdin.on("data", (chunk: Buffer) => {
     const key = chunk.toString("utf8");
-    if (key === "\x0f" && !ocScrollMode) { ocEnterScrollMode(); return; }
-    if (!ocScrollMode) return;
     if (key.startsWith("\x1b[<")) {
-      const m = /\x1b\[< (\d+);(\d+);(\d+)([Mm])/.exec(key.replace(" ", ""));
+      if (nativeScroll) return;
       const mm = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(key);
       if (mm && mm[4] === "M") {
-        if (mm[1] === "64") ocScrollableChat.scrollBy(-3);
-        if (mm[1] === "65") ocScrollableChat.scrollBy(3);
+        if (mm[1] === "64") ocScrollableChat.wheelBy(-3);
+        if (mm[1] === "65") ocScrollableChat.wheelBy(3);
       }
       return;
     }
+    if (key === "\x0f" && !ocScrollMode) { ocEnterScrollMode(); return; }
+    if (!ocScrollMode) return;
     ocScrollableChat.handleKey(key);
   });
-}
-
 }
 
 tui.addChild(ocScrollableChat);
@@ -905,7 +923,7 @@ function runCommand(full: string): void {
       view.addSystem(`**${hits.length} match${hits.length === 1 ? "" : "es"} for "${arg}":**\n` + hits.map((h) => `- ${h}`).join("\n"));
       return;
     }
-    case "/scroll": ocEnterScrollMode(); return;
+    case "/scroll": toggleNativeScroll(); return;
     case "/help": view.addSystem(HELP); return;
     default: view.addSystem(`unknown command: ${cmd} (try /help)`);
   }

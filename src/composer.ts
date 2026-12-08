@@ -19,12 +19,32 @@ const MAX_ROWS = 8;
 const MENU_ROWS = 5;
 const PASTE_THRESHOLD = 50;
 
+const SS3_TO_CSI: Record<string, string> = {
+  "\x1bOA": "\x1b[A",
+  "\x1bOB": "\x1b[B",
+  "\x1bOC": "\x1b[C",
+  "\x1bOD": "\x1b[D",
+  "\x1bOH": "\x1b[H",
+  "\x1bOF": "\x1b[F",
+};
+
+// kitty keyboard protocol arrows/home/end: ESC [ 1 ; <mods>[:<event>] <letter>
+// event 3 is a key release, which we ignore so a press isn't handled twice
+const KITTY_NAV = /^\x1b\[(?:1;(\d+)(?::(\d+))?)?([ABCDHF])$/;
+
 export function normalizeKey(data: string): string {
+  const k = KITTY_NAV.exec(data);
+  if (k) {
+    if (k[2] === "3") return "";
+    return "\x1b[" + k[3];
+  }
+  if (SS3_TO_CSI[data]) return SS3_TO_CSI[data];
   const m = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/.exec(data);
   if (!m) return data;
   if (m[3] === "3") return "";
   const code = Number(m[1]);
-  const mods = m[2] ? Number(m[2]) - 1 : 0;
+  // kitty encodes lock keys (caps 64, num 128) into the modifier value; mask them out
+  const mods = (m[2] ? Number(m[2]) - 1 : 0) & ~(64 | 128);
   if (!mods) {
     if (code === 27) return "\x1b";
     if (code === 13) return "\r";
@@ -164,7 +184,7 @@ export class Composer implements Component, Focusable {
   }
 
   private layoutWidth(): number {
-    return Math.max(1, this.lastWidth - 4);
+    return Math.max(1, this.lastWidth - 2);
   }
 
   private pasteBuf: string | null = null;
@@ -205,6 +225,7 @@ export class Composer implements Component, Focusable {
     const data = normalizeKey(raw);
 
     if (this.overlay) { this.overlay.handleInput(data); return; }
+
 
     const items = this.matches();
     const a = this.active();

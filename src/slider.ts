@@ -1,16 +1,19 @@
 import {
   truncateToWidth,
-  visibleWidth,
   type SelectItem,
 } from "@earendil-works/pi-tui";
 import type { Overlay } from "./composer.ts";
-import { titleLine, hintLine, cyan, bold, dim } from "./style.ts";
+import { hintLine, cyan, bold, dim } from "./style.ts";
 
 export type SlideMode = "full" | "fast";
 export const MOTION: SlideMode = "full";
 
 const HOT: [number, number, number][] = [[242, 54, 37], [255, 154, 60], [255, 209, 102]];
 const SHIMMER_MS = 90;
+
+// compass scale: fixed width, one column per stop position, never moves
+const SCALE_W = 62;
+const STOPS = [1, 15, 29, 43, 57];
 
 const rgb = (s: string, c: [number, number, number]) => `\x1b[38;2;${c[0]};${c[1]};${c[2]}m${s}\x1b[39m`;
 
@@ -184,37 +187,61 @@ export class EffortSlider implements Overlay {
   render(width: number): string[] {
     const level = this.level;
     const out: string[] = [];
-
-    out.push(titleLine("effort", this.labels[level] ?? "", width));
-
-    const full = this.labels;
-    const short = ["off", "low", "med", "high", "max"];
-    const names = this.stopRow(full, width) ? full : short;
-    out.push(truncateToWidth(this.stopRow(names, width) ?? this.stopRow(short, width)!, width));
-
+    out.push(truncateToWidth(this.levelAbove(), width));
+    out.push(truncateToWidth(this.ticksRow(), width));
+    out.push(truncateToWidth(this.ruleRow(), width));
+    out.push(truncateToWidth(this.labelRow(), width));
     out.push(truncateToWidth(dim(this.subs[level] ?? ""), width));
-
     out.push(hintLine(["←→ step", "enter set", "esc close"], width));
     return out;
   }
 
-  private stopRow(names: string[], width: number): string | null {
-    const parts: string[] = [];
-    names.forEach((label, i) => {
-      const on = i === this.level;
-      const past = i < this.level;
-      let text: string;
-      if (on) {
-        const word = this.isHot(i) ? shimmerLabel(label) : bold(cyan(label));
-        text = bold(cyan("● ")) + word;
-      } else {
-        text = past ? cyan(label) : dim(label);
-      }
-      parts.push(text);
-      if (i < names.length - 1) parts.push(i < this.level ? cyan(" ━━ ") : dim(" ── "));
+  // "current" word, centred over the needle
+  private levelAbove(): string {
+    const word = "current";
+    const start = Math.max(0, STOPS[this.level] - Math.floor(word.length / 2));
+    return " ".repeat(start) + word;
+  }
+
+  private ticksRow(): string {
+    const first = STOPS[0];
+    const last = STOPS[STOPS.length - 1];
+    let s = "";
+    for (let c = 0; c < SCALE_W; c++) {
+      if (STOPS.includes(c)) s += dim("┃");
+      else if (c >= first && c <= last && (c - first) % 14 === 7) s += dim("·");
+      else s += " ";
+    }
+    return s;
+  }
+
+  private ruleRow(): string {
+    const first = STOPS[0];
+    const last = STOPS[STOPS.length - 1];
+    const needle = STOPS[this.level];
+    let s = "";
+    for (let c = 0; c < SCALE_W; c++) {
+      if (c === needle) s += bold(cyan("▼"));
+      else if (STOPS.includes(c)) s += dim("┼");
+      else if (c >= first && c <= last) s += dim("─");
+      else s += " ";
+    }
+    return s;
+  }
+
+  private labelRow(): string {
+    let s = "";
+    let col = 0;
+    this.labels.forEach((name, i) => {
+      const start = STOPS[i] - Math.floor(name.length / 2);
+      s += " ".repeat(Math.max(0, start - col)) + this.styleLabel(name, i);
+      col = start + name.length;
     });
-    const line = parts.join("");
-    return visibleWidth(line) <= width ? line : null;
+    return s;
+  }
+
+  private styleLabel(text: string, i: number): string {
+    if (i === this.level) return this.isHot(i) ? shimmerLabel(text) : bold(cyan(text));
+    return i < this.level ? cyan(text) : dim(text);
   }
 }
-
