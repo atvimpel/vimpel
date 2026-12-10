@@ -203,7 +203,7 @@ the `models` array in config.json takes priority when present.
 
 ### autocompletion
 
-![autocompletion](screenshots/autocompletion.png)
+![autocompletion](screenshots/atautocompletion.png)
 
 ### model picker
 
