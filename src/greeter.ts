@@ -75,7 +75,7 @@ export function ocGreeterBlock(now?: Date): string {
   const accent = terminalInk(darkPalette().accent);
   const hints = ["/ commands", "/model", "/effort", "ctrl+o tools"].join("   ");
   const lines = [
-    `  ${terminalInk(darkPalette().accent)(OC_ICON)} \x1b[1mvimpel\x1b[22m${CFG.version ? ` \x1b[2m${CFG.version}\x1b[22m` : ""}`,
+    `  ${terminalInk(darkPalette().accent)(OC_ICON)} \x1b[1mvim\x1b[3mpel\x1b[23;22m \x1b[38;2;255;154;60m▌\x1b[39m${CFG.version ? ` \x1b[2m${CFG.version}\x1b[22m` : ""}`,
     "",
     `  \x1b[1m${greet}\x1b[22m`,
     `  \x1b[2m${meta}\x1b[22m`,
