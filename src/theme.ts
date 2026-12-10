@@ -1,3 +1,17 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+// ~/.pcchat/config.json (or $PCCHAT_DIR/config.json): { "username": "...", "version": "..." }
+function loadPcchatConfig(): { username?: string; version?: string } {
+  try {
+    const dir = process.env.PCCHAT_DIR || path.join(os.homedir(), ".pcchat");
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch { return {}; }
+}
+const PCCHAT = loadPcchatConfig();
+
 export interface Palette {
   text: string; dim: string; accent: string; accentSoft: string;
   border: string; userBg: string; userText: string; systemText: string;
@@ -40,6 +54,8 @@ function loadPrices(): Record<string, { in?: number; out?: number; input?: numbe
 
 export const CFG = {
   brand: "vimpel",
+  username: typeof PCCHAT.username === "string" ? PCCHAT.username : "",
+  version: typeof PCCHAT.version === "string" ? PCCHAT.version : "",
   prices: loadPrices(),
   receiptIndent: 2,
   receiptTimeline: true,

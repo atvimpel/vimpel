@@ -8,8 +8,6 @@ import {
 import { titleLine } from "./style.ts";
 import { darkPalette, terminalInk } from "./theme.ts";
 import {
-  chatBarHint,
-  chatBarPlaceholder,
   chatBarRightText,
   type ChatBarState,
 } from "./chatbar.ts";
@@ -51,6 +49,8 @@ export function normalizeKey(data: string): string {
     if (code === 127) return "\x7f";
     return data;
   }
+  // shift+enter: kitty sends it as CSI 13;2u, which was being swallowed; treat it as a newline
+  if (code === 13 && (mods & 1) && !(mods & 4)) return "\n";
   if (code === 127 && (mods & 4)) return "\x17";
   if (mods & 4) return String.fromCharCode(code & 31);
   if (mods & 2) return "\x1b" + String.fromCharCode(code);
@@ -79,6 +79,17 @@ const COMMAND_ICON = "⌘";
 
 function withCursor(s: string, col: number): string {
   return s.slice(0, col) + CURSOR_MARKER + "\x1b[5m▏\x1b[25m" + s.slice(col);
+}
+
+// one composer row with right-aligned status. the typed text is never cut to make room:
+// if the row has no space left for the status, the status is skipped instead
+function joinRow(left: string, right: string, width: number): string {
+  const l = truncateToWidth(left, width);
+  if (!right) return l;
+  const rw = visibleWidth(right);
+  const lw = visibleWidth(l);
+  if (lw + rw + 2 > width) return l;
+  return l + " ".repeat(width - lw - rw) + right;
 }
 
 // menu colours by distance from the selected item, built from the theme's terminal slots:
@@ -324,14 +335,15 @@ export class Composer implements Component, Focusable {
     return out;
   }
 
-  private statusLine(width: number, hidden: number): string {
-    const segs = [...this.state.getBottomSegs()].sort((a, b) => a.p - b.p).map((x) => x.t).filter(Boolean);
+  private statusText(width: number, hidden: number): string {
+    const HINT = /esc interrupt|\/ commands|ctrl\+/;
+    const segs = [...this.state.getBottomSegs()].sort((x, y) => x.p - y.p).map((x) => x.t).filter((t) => t && !HINT.test(t));
     const right = chatBarRightText({
       text: this.text, hidden: Math.max(0, hidden), imageCount: this.state.getImages().length,
       width, now: Date.now(), pasteFlashAt: this.pasteFlashAt, pasteChars: this.pasteChars,
     });
     const text = [segs.join(" · "), right].filter(Boolean).join(" · ");
-    return dim(truncateToWidth(text, width));
+    return text ? dim(truncateToWidth(text, Math.floor(width / 2))) : "";
   }
 
   render(width: number): string[] {
@@ -345,7 +357,7 @@ export class Composer implements Component, Focusable {
     const visible = rows.slice(winStart, winStart + MAX_ROWS);
     const hidden = rows.length - visible.length;
 
-    const lines: string[] = [this.statusLine(width, hidden)];
+    const lines: string[] = [];
     if (this.overlay) {
       lines.push(...this.overlay.render(width));
     } else {
@@ -354,17 +366,22 @@ export class Composer implements Component, Focusable {
     }
 
     const bar = "\x1b[1m┃\x1b[22m ";
+    const input: string[] = [];
     if (!this.text) {
-      const hint = chatBarPlaceholder(contentW) || chatBarHint(contentW);
+      const hint = "";
       const shown = this.focused ? withCursor(hint, 0) : hint;
-      lines.push(truncateToWidth(bar + shown, width));
+      input.push(bar + shown);
     } else {
       visible.forEach((r, i) => {
         const body = this.focused && winStart + i === row ? withCursor(r.text, col) : r.text;
-        lines.push(truncateToWidth(bar + body, width));
+        input.push(bar + body);
       });
     }
 
+    // status sits inside the composer, on its last row, right aligned
+    const last = input.length - 1;
+    input[last] = joinRow(input[last], this.statusText(width, hidden), width);
+    lines.push(...input);
     return lines;
   }
 

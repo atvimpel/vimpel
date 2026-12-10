@@ -89,8 +89,7 @@ class Hang implements Component {
   invalidate() { this.child.invalidate?.(); }
 }
 
-const MODEL_ICON = "● ";
-const USER_ICON = "┃ ";
+const USER_ICON = "> ";
 const replyText = (raw: string) => raw.replace(/^\s+/, "");
 export { ocTokFmt };
 export function sparkline(samples: number[]): string {
@@ -399,11 +398,11 @@ export class ToolCard implements Component {
     this.state = denied ? "denied" : /^\s*error/i.test(this.out) ? "failed" : "ok";
   }
   render(width: number, compact = false, indent = "  "): string[] {
-    const glyph = this.state === "failed" ? red("—") : dim("—");
-    const left = `${indent}${glyph} ${dim(ocToolDisplayName(this.name))}${this.target ? " " + dim(this.target) : ""}`;
+    const bullet = this.state === "failed" || this.state === "denied" ? red("✗") : this.state === "running" ? dim("·") : dim("✓");
+    const left = `${indent}${bullet} ${bold(ocToolDisplayName(this.name))}${this.target ? " " + this.target : ""}`;
     const timeText = this.state === "running" ? "" : (this.secs < 1 ? "<1s" : `${this.secs}s`);
-    const fill = Math.max(1, width - visibleWidth(left) - timeText.length - 2);
-    const head = left + " " + dim("─".repeat(fill)) + (timeText ? " " + dim(timeText) : "");
+    const gap = Math.max(1, width - visibleWidth(left) - timeText.length);
+    const head = left + (timeText ? " ".repeat(gap) + dim(timeText) : "");
     const lines = [truncateToWidth(head, width)];
     if (compact) {
       if (this.out.trim()) lines[0] = truncateToWidth(head + dim("  · ctrl+o"), width);
@@ -439,22 +438,21 @@ export class ToolCard implements Component {
         }
       });
       if (this.out.trim() && this.view.expandTools) {
-        for (const l of ocCleanToolOut(this.out).slice(0, 20)) lines.push(truncateToWidth(dim("  " + l), width));
+        for (const l of ocCleanToolOut(this.out).slice(0, 20)) lines.push(truncateToWidth(dim(`${indent}  ${l}`), width));
       }
       return lines;
     }
     if (this.out.trim()) {
       const all = ocCleanToolOut(this.out);
       if (!this.view.expandTools) {
-        lines.push(truncateToWidth(dim(`${indent}— Done (${all.length} line${all.length === 1 ? "" : "s"}) (ctrl+o to toggle)`), width));
+        lines.push(truncateToWidth(dim(`${indent}└ Done (${all.length} line${all.length === 1 ? "" : "s"}) (ctrl+o to toggle)`), width));
         return lines;
       }
       const CAP = 30;
       const shown = all.slice(0, CAP);
-      for (const l of shown) lines.push(truncateToWidth(dim("  " + l), width));
+      shown.forEach((l, i) => lines.push(truncateToWidth(dim(`${indent}${i === 0 ? "└ " : "  "}${l}`), width)));
       const hidden = all.length - shown.length;
-      if (hidden > 0) lines.push(truncateToWidth(dim(`  … ${hidden} more line${hidden === 1 ? "" : "s"} (truncated)`), width));
-      lines.push(truncateToWidth(dim(`${indent}— ${all.length} line${all.length === 1 ? "" : "s"} total (ctrl+o to collapse)`), width));
+      if (hidden > 0) lines.push(truncateToWidth(dim(`${indent}  … ${hidden} more line${hidden === 1 ? "" : "s"} (truncated)`), width));
       return lines;
     }
     return lines;
@@ -474,7 +472,6 @@ export class ToolGroup implements Component {
     const expanded = this.view.expandTools;
     const running = cards.some((c) => c.state === "running");
     const bad = cards.filter((c) => c.state === "failed" || c.state === "denied").length;
-    const glyph = bad ? red("—") : dim("—");
     const counts = new Map<string, number>();
     for (const c of cards) counts.set(ocToolDisplayName(c.name), (counts.get(ocToolDisplayName(c.name)) ?? 0) + 1);
     const names = [...counts].map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(", ");
@@ -482,7 +479,8 @@ export class ToolGroup implements Component {
     const timing = running ? "" : dim(` · ${secs.toFixed(1)}s`);
     const hint = expanded ? "" : dim("  · ctrl+o expand");
     const failedText = bad ? ` ${red(`· ${bad} failed`)}` : "";
-    const lines = [truncateToWidth(`  ${glyph} ${bold(`${cards.length} tools`)} ${dim("·")} ${names}${failedText}${timing}${hint}`, width)];
+    const bar = bad ? red("▌") : dim("▌");
+    const lines = [truncateToWidth(`  ${bar} ${bold(names)}${failedText}${timing}${hint}`, width)];
     if (!expanded) return lines;
     for (const c of cards) lines.push(...c.render(width, false, "    "));
     return lines;
@@ -563,6 +561,17 @@ export class ChatView extends Container {
     this.addChild(new Hang(new Markdown(text, 0, 0, markdownTheme), USER_ICON, "  ", userTint));
   }
 
+  // a local shell command, shown as a tool call so it matches the rest of the transcript
+  addShell(cmd: string, out: string, failed: boolean, name = "bash") {
+    const card = new ToolCard(this, name, cmd, {});
+    card.finish(out, false);
+    if (failed) card.state = "failed";
+    this.groupFor().add(card);
+    this.openGroup = null;
+    this.lastRole = "tool";
+    this.md = null; this.mdText = "";
+  }
+
   addSystem(text: string) {
     if (this.toastManager.maybeToast(text)) return;
     this.openGroup = null;
@@ -629,7 +638,7 @@ export class ChatView extends Container {
       this.ensureGap("assistant");
       this.openGroup = null;
       this.md = new Markdown(replyText(this.mdText), 0, 0, markdownTheme);
-      this.addChild(new Hang(this.md, MODEL_ICON, "  "));
+      this.addChild(this.md);
     }
     return this.md;
   }

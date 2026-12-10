@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import * as path from "node:path";
 import { CFG, darkPalette, terminalInk } from "./theme.ts";
 
 // title icon: a right-pointing triangle (U+25B6)
@@ -40,26 +41,27 @@ export function ocGreeting(now?: Date): string {
   const bucket = Math.floor(hour / 2) + (hour === 17 ? 100 : 0);
   if (cache.bucket === bucket) return cache.text;
 
-  const user = process.env.USER || process.env.LOGNAME || process.env.USERNAME || "you";
+  const user = CFG.username || process.env.USER || process.env.LOGNAME || process.env.USERNAME || "you";
+  // options that ask something end in "?", the rest in "." after the name
   let greet: string;
-  if (hour < 2) greet = pick("Midnight oil", "Late night grind", "Still awake");
-  else if (hour < 4) greet = pick("Deep night", "Ghost hour");
-  else if (hour < 6) greet = pick("Early bird", "Pre-dawn productivity", "Dawn is coming");
-  else if (hour < 8) greet = pick("Good morning", "Rise and shine", "First light");
-  else if (hour < 10) greet = pick("Morning hustle", "Coffee mode", "Start your engines");
-  else if (hour < 12) greet = pick("Late morning", "Peak focus");
-  else if (hour < 14) greet = pick("High noon", "Mid-day break", "Good afternoon");
-  else if (hour < 16) greet = pick("Afternoon slump", "Powering through", "Stay steady");
-  else if (hour < 18) greet = pick("Winding down", "Golden hour coding", "Nearly there");
-  else if (hour < 20) greet = pick("Good evening", "Twilight", "Dusk");
-  else if (hour < 22) greet = pick("Night mode", "Relaxing time", "Stars are out");
-  else greet = pick("Late evening", "Final tasks", "Get ready for bed");
+  if (hour < 2) greet = pick("Still up?", "Late night", "Night owl");
+  else if (hour < 4) greet = pick("Still up?", "Hey night owl");
+  else if (hour < 6) greet = pick("Up early?", "Early start");
+  else if (hour < 8) greet = pick("Good morning", "Rise and shine", "Morning");
+  else if (hour < 12) greet = pick("Good morning", "How's the morning?", "Hey there");
+  else if (hour < 14) greet = pick("Good afternoon", "Hello", "How's the day going?");
+  else if (hour < 18) greet = pick("Good afternoon", "Hey there", "Welcome back");
+  else if (hour < 22) greet = pick("Good evening", "How's the evening?", "Welcome back");
+  else greet = pick("Good night", "Late evening");
 
   const d = now ?? new Date();
   const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const git = gitState();
 
-  const line = [`${greet}, ${user}`, CFG.brand, git, clock].filter(Boolean).join(" · ");
+  const dir = path.basename(process.cwd());
+  const asks = greet.endsWith("?");
+  const base = greet.replace(/[?.]$/, "");
+  const line = [`${base}, ${user}${asks ? "?" : "."}`, dir, git, clock].filter(Boolean).join(" · ");
   cache.bucket = bucket;
   cache.text = line;
   return cache.text;
@@ -73,7 +75,7 @@ export function ocGreeterBlock(now?: Date): string {
   const accent = terminalInk(darkPalette().accent);
   const hints = ["/ commands", "/model", "/effort", "ctrl+o tools"].join("   ");
   const lines = [
-    `  ${terminalInk(darkPalette().accent)(OC_ICON)} \x1b[1mvimpel\x1b[22m`,
+    `  ${terminalInk(darkPalette().accent)(OC_ICON)} \x1b[1mvimpel\x1b[22m${CFG.version ? ` \x1b[2m${CFG.version}\x1b[22m` : ""}`,
     "",
     `  \x1b[1m${greet}\x1b[22m`,
     `  \x1b[2m${meta}\x1b[22m`,

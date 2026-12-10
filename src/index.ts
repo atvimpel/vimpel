@@ -22,6 +22,7 @@ import { ocAwayDigest, ocSeenRead, ocSeenWrite } from "./receipt.ts";
 import { PlanBar, normalizePlan, postPlan } from "./plan.ts";
 import { approvalFromEvent, postApprove, type ApprovalRequest } from "./permissions.ts";
 import { createUsageStore, usageFile, TIERS } from "./usage.ts";
+import { recordPrompt, recordTokens, renderStats } from "./stats.ts";
 
 const usage = createUsageStore(usageFile());
 
@@ -29,6 +30,8 @@ let chatBarBusy = false;
 
 const HELP = [
   "**commands:**",
+  "- **/cmd <command>** — run a command in your local shell; the output shows here and the agent doesn't see it",
+  "- **/stats** — prompts and tokens in/out per day as a contribution grid, saved to ~/.pcchat/usage.json",
   "- **chat bar** — input border dims when idle, accent while the agent is busy · below the input: session · think · ✓ last run, plus char count · ≈tok · +N more · 📋 paste flash · empty box shows a rotating hint",
   "- **Ctrl-o** — scroll mode · j/k lines · Ctrl-d/Ctrl-u half page · gg/G top/bottom · / find · q/Esc back to typing · mouse wheel works too, Shift-drag still selects\n",
   "- **Tab** — autocomplete below the input (slash commands on `/`, file paths elsewhere) · ↑↓ pick · Enter/Tab apply · Esc dismiss",
@@ -66,7 +69,6 @@ const chatBarState = {
     segs.push({ p: 2, t: thinkSegText() });
     let typed = "";
     try { typed = editor.getText(); } catch { typed = ""; }
-    if (!typed) segs.push({ p: 4, t: ocSessionTip() });
     if (incognito) segs.push({ p: 3, t: "incognito", k: "session" });
     return segs;
   },
@@ -285,7 +287,6 @@ function syncHotTimer(): void {
   }
 }
 function thinkSegText(): string {
-  if (effort === 0) return "think off";
   const word = "think " + effortName(effort).toLowerCase();
   if (effort !== HYPERCODE) return word;
   const phase = (Date.now() / 900) % 1;
@@ -827,6 +828,8 @@ function runCommand(full: string): void {
   const arg = rest.join(" ").trim();
   switch (cmd) {
     case "/exit": case "/quit": quit(); return;
+    case "/cmd": runLocalShell(arg); return;
+    case "/stats": view.addShell("", renderStats().join("\n"), false, "stats"); return;
     case "/btw":
       if (!arg) return view.addSystem("usage: /btw <question>");
       void askAside(arg);
@@ -957,6 +960,30 @@ function stopActiveRun(): void {
   tui.requestRender();
 }
 
+// "/cmd <command>" runs in the local shell and shows the output in the transcript. it isn't sent to the agent.
+// programs that take over the terminal. they need the real tty, so the TUI steps aside while they run
+const FULLSCREEN = /^(sudo\s+)?(n?vim?|vi|nano|emacs|less|more|top|htop|man|tmux|screen|ssh)(\s|$)/;
+
+function runFullscreen(cmd: string): void {
+  tui.stop();
+  try {
+    spawnSync("bash", ["-lc", cmd], { cwd: process.cwd(), stdio: "inherit" });
+  } finally {
+    // the TUI owns the terminal again once the program exits
+    (tui as unknown as { start?: () => void }).start?.();
+    tui.requestRender(true);
+  }
+}
+
+function runLocalShell(cmd: string): void {
+  if (!cmd) return view.addSystem("usage: /cmd <command>");
+  if (FULLSCREEN.test(cmd)) return runFullscreen(cmd);
+  const r = spawnSync("bash", ["-lc", cmd], { cwd: process.cwd(), encoding: "utf8", timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
+  const out = r.error ? `error: ${r.error.message}` : `${r.stdout ?? ""}${r.stderr ?? ""}`.replace(/\s+$/, "");
+  const note = r.error ? "" : r.signal ? `stopped by ${r.signal}` : r.status ? `exit ${r.status}` : "";
+  view.addShell(cmd, [out, note].filter(Boolean).join("\n"), Boolean(r.error || r.signal || r.status));
+}
+
 editor.onSubmit = async (text: string) => {
   if (planEditing) {
     planEditing = false;
@@ -981,6 +1008,7 @@ editor.onSubmit = async (text: string) => {
   pendingAsk = null;
   view.addUser(msg);
   usage.recordMessage(sid);
+  recordPrompt();
   view.beginRun();
   view.setSessModel(modelLabel);
   tui.requestRender();
@@ -1007,7 +1035,9 @@ editor.onSubmit = async (text: string) => {
       if (ev.t === "usage") {
         const u = (ev as any).usage ?? ev;
         const inp = u.input ?? u.input_tokens ?? u.inputTokens ?? u.in ?? 0;
+        const outp = u.output ?? u.output_tokens ?? u.outputTokens ?? u.out ?? 0;
         if (typeof inp === "number" && inp > 0) usage.recordInput(sid, inp, { thinking: effort, window: view.status.ctxWindow ?? 0, model: modelLabel });
+        if (typeof inp === "number" || typeof outp === "number") recordTokens(Number(inp) || 0, Number(outp) || 0);
       }
       if (ev.t === "plan") { setPlan(ev); continue; }
       if (ev.t === "approve") { approvalQueue.push(approvalFromEvent(ev)); showNextApproval(); continue; }

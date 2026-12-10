@@ -5,6 +5,8 @@ import type { Suggestion } from "./composer.ts";
 export const SLASH: Suggestion[] = [
   { label: "new", value: "/new", description: "start a new chat" },
   { label: "btw", value: "/btw", description: "ask a separate question outside this chat" },
+  { label: "cmd", value: "/cmd", description: "run a local shell command, output shown here" },
+  { label: "stats", value: "/stats", description: "prompts and tokens per day, as a contribution grid" },
   { label: "again", value: "/again", description: "retry the last prompt, e.g. after an error" },
   { label: "incognito", value: "/incognito", description: "start a chat that isn't listed or kept in prompt history" },
   { label: "plan", value: "/plan", description: "show or fold the plan" },

@@ -3,7 +3,7 @@ import {
   type SelectItem,
 } from "@earendil-works/pi-tui";
 import type { Overlay } from "./composer.ts";
-import { hintLine, cyan, bold, dim } from "./style.ts";
+import { titleLine, hintLine, cyan, bold, dim, MARK_ON, MARK_OFF } from "./style.ts";
 
 export type SlideMode = "full" | "fast";
 export const MOTION: SlideMode = "full";
@@ -13,6 +13,8 @@ const SHIMMER_MS = 90;
 
 // compass scale: fixed width, one column per stop position, never moves
 const SCALE_W = 62;
+// below this width the compass scale can't fit, so the slider becomes a plain list like the other pickers
+const WIDE_MIN_W = SCALE_W + 2;
 const STOPS = [1, 15, 29, 43, 57];
 
 const rgb = (s: string, c: [number, number, number]) => `\x1b[38;2;${c[0]};${c[1]};${c[2]}m${s}\x1b[39m`;
@@ -172,8 +174,8 @@ export class EffortSlider implements Overlay {
       this.onPick?.(value);
       return;
     }
-    if (data === "\x1b[D" || data === "h") { this.snapTo(this.level - 1); return; }
-    if (data === "\x1b[C" || data === "l") { this.snapTo(this.level + 1); return; }
+    if (data === "\x1b[D" || data === "h" || data === "\x1b[A" || data === "k") { this.snapTo(this.level - 1); return; }
+    if (data === "\x1b[C" || data === "l" || data === "\x1b[B" || data === "j") { this.snapTo(this.level + 1); return; }
   }
 
   private snapTo(i: number): void {
@@ -185,6 +187,7 @@ export class EffortSlider implements Overlay {
   }
 
   render(width: number): string[] {
+    if (width < WIDE_MIN_W) return this.renderList(width);
     const level = this.level;
     const out: string[] = [];
     out.push(truncateToWidth(this.levelAbove(), width));
@@ -193,6 +196,20 @@ export class EffortSlider implements Overlay {
     out.push(truncateToWidth(this.labelRow(), width));
     out.push(truncateToWidth(dim(this.subs[level] ?? ""), width));
     out.push(hintLine(["←→ step", "enter set", "esc close"], width));
+    return out;
+  }
+
+  // narrow terminals: a stock list, one row per level, with a tick on the saved level
+  private renderList(width: number): string[] {
+    const out: string[] = [];
+    out.push(titleLine("effort", `${this.level + 1}/${this.count}`, width));
+    this.labels.forEach((name, i) => {
+      const mark = i === this.level ? MARK_ON : MARK_OFF;
+      const tick = i === this.official ? cyan(" ✓") : "";
+      out.push(truncateToWidth(mark + this.styleLabel(name, i) + tick, width));
+    });
+    out.push(truncateToWidth(dim(this.subs[this.level] ?? ""), width));
+    out.push(hintLine(["↑↓ step", "enter set", "esc close"], width));
     return out;
   }
 
