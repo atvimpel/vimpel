@@ -32,20 +32,19 @@ const underline = sgr(4, 24);
 const strike = sgr(9, 29);
 const red = sgr(31, 39);
 const green = sgr(32, 39);
-const yellow = sgr(33, 39);
 const cyan = sgr(36, 39);
 
 export const markdownTheme: MarkdownTheme = {
-  heading: (t) => bold(cyan(t)),
-  link: (t) => underline(cyan(t)),
+  heading: (t) => bold(t),
+  link: (t) => underline(t),
   linkUrl: (t) => dim(t),
-  code: (t) => yellow(t),
-  codeBlock: (t) => yellow(t),
+  code: (t) => t,
+  codeBlock: (t) => t,
   codeBlockBorder: (t) => dim(t),
   quote: (t) => italic(dim(t)),
   quoteBorder: (t) => dim(t),
   hr: (t) => dim(t),
-  listBullet: (t) => cyan(t),
+  listBullet: (t) => dim(t),
   bold, italic, strikethrough: strike, underline,
 };
 
@@ -67,9 +66,7 @@ export const systemMarkdownTheme: MarkdownTheme = {
 };
 
 const clip = (s: string, n: number) => (s.length <= n ? s : s.slice(0, n - 1) + "…");
-const USER_OPEN = "\x1b[36m";
-const USER_CLOSE = "\x1b[39m";
-const userTint = (s: string) => USER_OPEN + s.split(USER_CLOSE).join(USER_CLOSE + USER_OPEN) + USER_CLOSE;
+const userTint = (s: string) => "\x1b[1m" + s.split("\x1b[22m").join("\x1b[22m\x1b[1m") + "\x1b[22m";
 
 class Hang implements Component {
   private child: Component;
@@ -93,7 +90,7 @@ class Hang implements Component {
 }
 
 const MODEL_ICON = "● ";
-const USER_ICON = "› ";
+const USER_ICON = "┃ ";
 const replyText = (raw: string) => raw.replace(/^\s+/, "");
 export { ocTokFmt };
 export function sparkline(samples: number[]): string {
@@ -402,11 +399,11 @@ export class ToolCard implements Component {
     this.state = denied ? "denied" : /^\s*error/i.test(this.out) ? "failed" : "ok";
   }
   render(width: number, compact = false, indent = "  "): string[] {
-    const glyph = this.state === "running" ? yellow("⋯") : this.state === "ok" ? green("●") : this.state === "denied" ? yellow("●") : red("●");
-    const left = `${indent}${glyph} ${bold(ocToolDisplayName(this.name))}${this.target ? " " + dim(this.target) : ""}`;
+    const glyph = this.state === "failed" ? red("—") : dim("—");
+    const left = `${indent}${glyph} ${dim(ocToolDisplayName(this.name))}${this.target ? " " + dim(this.target) : ""}`;
     const timeText = this.state === "running" ? "" : (this.secs < 1 ? "<1s" : `${this.secs}s`);
-    const gap = Math.max(1, width - visibleWidth(left) - timeText.length);
-    const head = left + (timeText ? " ".repeat(gap) + dim(timeText) : "");
+    const fill = Math.max(1, width - visibleWidth(left) - timeText.length - 2);
+    const head = left + " " + dim("─".repeat(fill)) + (timeText ? " " + dim(timeText) : "");
     const lines = [truncateToWidth(head, width)];
     if (compact) {
       if (this.out.trim()) lines[0] = truncateToWidth(head + dim("  · ctrl+o"), width);
@@ -442,22 +439,22 @@ export class ToolCard implements Component {
         }
       });
       if (this.out.trim() && this.view.expandTools) {
-        for (const l of ocCleanToolOut(this.out).slice(0, 20)) lines.push(truncateToWidth(dim("  │ " + l), width));
+        for (const l of ocCleanToolOut(this.out).slice(0, 20)) lines.push(truncateToWidth(dim("  " + l), width));
       }
       return lines;
     }
     if (this.out.trim()) {
       const all = ocCleanToolOut(this.out);
       if (!this.view.expandTools) {
-        lines.push(truncateToWidth(dim(`${indent}└ Done (${all.length} line${all.length === 1 ? "" : "s"}) (ctrl+o to toggle)`), width));
+        lines.push(truncateToWidth(dim(`${indent}— Done (${all.length} line${all.length === 1 ? "" : "s"}) (ctrl+o to toggle)`), width));
         return lines;
       }
       const CAP = 30;
       const shown = all.slice(0, CAP);
-      for (const l of shown) lines.push(truncateToWidth(dim("  │ " + l), width));
+      for (const l of shown) lines.push(truncateToWidth(dim("  " + l), width));
       const hidden = all.length - shown.length;
-      if (hidden > 0) lines.push(truncateToWidth(dim(`  │ … ${hidden} more line${hidden === 1 ? "" : "s"} (truncated)`), width));
-      lines.push(truncateToWidth(dim(`${indent}└ ${all.length} line${all.length === 1 ? "" : "s"} total (ctrl+o to collapse)`), width));
+      if (hidden > 0) lines.push(truncateToWidth(dim(`  … ${hidden} more line${hidden === 1 ? "" : "s"} (truncated)`), width));
+      lines.push(truncateToWidth(dim(`${indent}— ${all.length} line${all.length === 1 ? "" : "s"} total (ctrl+o to collapse)`), width));
       return lines;
     }
     return lines;
@@ -477,7 +474,7 @@ export class ToolGroup implements Component {
     const expanded = this.view.expandTools;
     const running = cards.some((c) => c.state === "running");
     const bad = cards.filter((c) => c.state === "failed" || c.state === "denied").length;
-    const glyph = running ? yellow("⋯") : bad ? red("●") : green("●");
+    const glyph = bad ? red("—") : dim("—");
     const counts = new Map<string, number>();
     for (const c of cards) counts.set(ocToolDisplayName(c.name), (counts.get(ocToolDisplayName(c.name)) ?? 0) + 1);
     const names = [...counts].map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(", ");

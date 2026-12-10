@@ -5,13 +5,12 @@ import {
   type Component,
   type Focusable,
 } from "@earendil-works/pi-tui";
-import { titleLine, MARK_ON, MARK_OFF } from "./style.ts";
+import { titleLine } from "./style.ts";
+import { darkPalette, terminalInk } from "./theme.ts";
 import {
-  chatBarBottomRule,
   chatBarHint,
   chatBarPlaceholder,
   chatBarRightText,
-  chatBarRule,
   type ChatBarState,
 } from "./chatbar.ts";
 
@@ -82,9 +81,19 @@ function withCursor(s: string, col: number): string {
   return s.slice(0, col) + CURSOR_MARKER + "\x1b[5m▏\x1b[25m" + s.slice(col);
 }
 
-const cyan = (s: string) => `\x1b[36m${s}\x1b[39m`;
-const bold = (s: string) => `\x1b[1m${s}\x1b[22m`;
-const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
+// menu colours by distance from the selected item, built from the theme's terminal slots:
+// accent (bold) -> accent -> dim accent -> grey (the theme's quote colour)
+// terminal slots can't be shaded beyond dim, so the steps use weight rather than new colours
+const menuAccent = () => terminalInk(darkPalette().accent);
+const menuGrey = () => terminalInk(darkPalette().quote);
+export const menuTone = (d: number, s: string): string => {
+  if (d === 0) return `\x1b[1m${menuAccent()(s)}\x1b[22m`;
+  if (d === 1) return menuAccent()(s);
+  if (d === 2) return `\x1b[2m${menuAccent()(s)}\x1b[22m`;
+  return menuGrey()(s);
+};
+const MUTED = "\x1b[38;5;240m"; // one number to tune how dark the surrounding text is
+const dim = (s: string) => `${MUTED}${s}\x1b[39m`;
 
 export class Composer implements Component, Focusable {
   focused = false;
@@ -297,35 +306,36 @@ export class Composer implements Component, Focusable {
     const end = Math.min(items.length, start + MENU_ROWS);
     const labelW = Math.min(24, Math.max(...items.slice(start, end).map((s) => visibleWidth(s.label))));
 
+    // vertical compass: colour steps down with distance from the needle
+    out.push(dim("│"));
     for (let i = start; i < end; i++) {
       const it = items[i];
-      const selected = i === sel;
+      const d = Math.abs(i - sel);
       const labelText = truncateToWidth(it.label, labelW);
-      const label = selected ? bold(cyan(labelText)) : labelText;
       const pad = " ".repeat(Math.max(0, labelW - visibleWidth(labelText)));
-      const descW = Math.max(0, width - 2 - labelW - 2);
-      const desc = it.description ? dim(truncateToWidth(it.description, descW)) : "";
-      out.push(truncateToWidth((selected ? MARK_ON : MARK_OFF) + label + pad + (desc ? "  " + desc : ""), width));
+      const descW = Math.max(0, width - 3 - labelW - 2);
+      const desc = it.description ? truncateToWidth(it.description, descW) : "";
+      const descPart = desc ? "  " + dim(desc) : "";
+      const axisText = d === 0 ? "▶─" : "┼─";
+      const row = menuTone(d, axisText) + " " + menuTone(d, labelText) + pad + descPart;
+      out.push(truncateToWidth(row, width));
     }
+    out.push(dim("│"));
     return out;
   }
 
-  private bottomRule(width: number, right: string, edge: (s: string) => string): string {
-    let segs = [...this.state.getBottomSegs()].sort((a, b) => a.p - b.p);
-    const vis = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length;
-    const segsText = () => segs.map((x) => x.t).join(dim(" · "));
-    const need = () => 4 + (segs.length ? vis(segsText()) + 1 : 0) + (right ? vis(right) + 1 : 0);
-    while (segs.length && need() > width) segs.pop();
-    const rightPart = right && need() <= width ? right : "";
-    const head = segs.length ? edge("─ ") + segsText() + edge(" ") : "";
-    const used = (head ? vis(head) : 0) + (rightPart ? vis(rightPart) + 1 : 0);
-    const dashes = edge("─".repeat(Math.max(0, width - used)));
-    return head + dashes + (rightPart ? edge(" ") + rightPart : "");
+  private statusLine(width: number, hidden: number): string {
+    const segs = [...this.state.getBottomSegs()].sort((a, b) => a.p - b.p).map((x) => x.t).filter(Boolean);
+    const right = chatBarRightText({
+      text: this.text, hidden: Math.max(0, hidden), imageCount: this.state.getImages().length,
+      width, now: Date.now(), pasteFlashAt: this.pasteFlashAt, pasteChars: this.pasteChars,
+    });
+    const text = [segs.join(" · "), right].filter(Boolean).join(" · ");
+    return dim(truncateToWidth(text, width));
   }
 
   render(width: number): string[] {
     this.lastWidth = width;
-    const edge = this.borderColor();
     const contentW = Math.max(1, width - 2);
     const { rows, row, col } = this.layout(contentW);
 
@@ -335,17 +345,7 @@ export class Composer implements Component, Focusable {
     const visible = rows.slice(winStart, winStart + MAX_ROWS);
     const hidden = rows.length - visible.length;
 
-    const lines: string[] = [];
-
-    const right = chatBarRightText({
-      text: this.text,
-      hidden: Math.max(0, hidden),
-      imageCount: this.state.getImages().length,
-      width,
-      now: Date.now(),
-      pasteFlashAt: this.pasteFlashAt,
-      pasteChars: this.pasteChars,
-    });
+    const lines: string[] = [this.statusLine(width, hidden)];
     if (this.overlay) {
       lines.push(...this.overlay.render(width));
     } else {
@@ -353,43 +353,18 @@ export class Composer implements Component, Focusable {
       if (items.length && this.focused) lines.push(...this.renderMenu(width, items));
     }
 
-    const completing = this.active()?.token.startsWith("@") ?? false;
-    const grey = !!this.overlay && !(this.text.startsWith("/") || completing);
-    const ink = grey ? dim : (s: string) => s;
-    const ruleFn = grey ? dim : edge;
-
-    lines.push(ruleFn("─".repeat(width)));
-
+    const bar = "\x1b[1m┃\x1b[22m ";
     if (!this.text) {
       const hint = chatBarPlaceholder(contentW) || chatBarHint(contentW);
-      const shown = this.focused && !grey ? withCursor(hint, 0) : hint;
-      lines.push(truncateToWidth(ink("> " + shown), width));
+      const shown = this.focused ? withCursor(hint, 0) : hint;
+      lines.push(truncateToWidth(bar + shown, width));
     } else {
-      const isCmd = this.text.startsWith("/");
       visible.forEach((r, i) => {
-        const first = winStart + i === 0;
-        const isCursorRow = winStart + i === row;
-        let body = r.text;
-        let lead = "  ";
-        let cursorCol = col;
-        if (first && isCmd && body.startsWith("/")) {
-          body = COMMAND_ICON + " " + body.slice(1);
-          lead = "";
-          if (col >= 1) cursorCol = col + 1;
-          const name = this.text.slice(1);
-          const hint = this.commandHint?.(name) ?? "";
-          if (hint && /^[^\s]+$/.test(name)) body += "  " + dim(hint);
-        } else if (first) {
-          lead = "> ";
-        }
-        if (isCursorRow && this.focused && !grey) {
-          body = withCursor(body, cursorCol);
-        }
-        lines.push(truncateToWidth(ink(lead + body), width));
+        const body = this.focused && winStart + i === row ? withCursor(r.text, col) : r.text;
+        lines.push(truncateToWidth(bar + body, width));
       });
     }
 
-    lines.push(this.bottomRule(width, right, ruleFn));
     return lines;
   }
 

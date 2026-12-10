@@ -10,7 +10,7 @@ import { ChatView, parseGitStatus, pushPromptHistory } from "./chat.ts";
 import { streamChat, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, postConfig, postChatSettings, modelLabelFromList, type ModelList } from "./client.ts";
 import { openPicker, pickerOpen } from "./picker.ts";
 import { CFG, ocDur, ocRand, ORANGE_RAMP } from "./theme.ts";
-import { ocGreeterBlock } from "./greeter.ts";
+import { ocGreeterBlock, ocSessionTip } from "./greeter.ts";
 import { clampEffort, effortName, effortSettings, effortPickerItems, parseEffort, effortSummary, type EffortLevel } from "./effort.ts";
 import { ChatBarChips, chatBarBorderColor, chatBarShortIds, type ChatBarSeg } from "./chatbar.ts";
 import { Composer, normalizeKey } from "./composer.ts";
@@ -63,7 +63,10 @@ const chatBarState = {
   getBottomSegs: (): ChatBarSeg[] => {
     const segs: ChatBarSeg[] = [];
     if (lastDone && lastDone.bits) segs.push({ p: 1, t: `${lastDone.isError ? "✗" : "✓"} ${lastDone.bits}` });
-    if (effort !== 0) segs.push({ p: 2, t: thinkSegText() });
+    segs.push({ p: 2, t: thinkSegText() });
+    let typed = "";
+    try { typed = editor.getText(); } catch { typed = ""; }
+    if (!typed) segs.push({ p: 4, t: ocSessionTip() });
     if (incognito) segs.push({ p: 3, t: "incognito", k: "session" });
     return segs;
   },
@@ -104,9 +107,12 @@ class OcComposerGap implements Component {
 }
 const composerGap = new OcComposerGap();
 let ocScrollTop = 0;
-let ocScrollMode = false;
 let ocScrollStick = true;
-let ocViewportH = 20;
+// the title moves into the status bar, as its first element, when the greeter isn't on the page
+function ocViewTop(lines: string[], h: number): number {
+  const maxTop = Math.max(0, lines.length - h);
+  return ocScrollStick ? maxTop : Math.min(Math.max(0, ocScrollTop), maxTop);
+}
 class OcStatusBar implements Component {
   render(width: number): string[] {
     const lines = view.status.render(width);
@@ -118,43 +124,38 @@ const ocStatusBar = new OcStatusBar();
 class OcScrollableChat implements Component {
   render(width: number): string[] {
     const lines = view.render(width);
-    const h = Math.max(1, ocViewportH);
+    const h = ocAvailableRows(width);
+    // always hand back exactly h rows: a short transcript is padded above, so the
+    // bottom components stay pinned to the bottom edge instead of floating up
+    // a short transcript sits directly above the composer: blank space goes above it
+    const fill = (rows: string[]) => (rows.length >= h ? rows : [...Array(h - rows.length).fill(""), ...rows]);
+    // the scroll position never goes past the last full page, so a slice is only ever short
+    // when the whole transcript is shorter than the viewport
+    const maxTop = Math.max(0, lines.length - h);
     if (ocScrollStick) {
-      ocScrollTop = Math.max(0, lines.length - h);
-      return lines.slice(ocScrollTop);
+      ocScrollTop = maxTop;
+      return fill(lines.slice(ocScrollTop));
     }
-    ocScrollTop = Math.min(Math.max(0, ocScrollTop), Math.max(0, lines.length - 1));
-    if (ocScrollTop >= Math.max(0, lines.length - h)) ocScrollStick = true;
-    return lines.slice(ocScrollTop, ocScrollTop + h);
+    ocScrollTop = ocViewTop(lines, h);
+    if (ocScrollTop >= maxTop) ocScrollStick = true;
+    return fill(lines.slice(ocScrollTop, ocScrollTop + h));
   }
   invalidate() { view.invalidate?.(); }
-  scrollBy(n: number) { ocScrollMode = true; ocScrollStick = false; ocScrollTop = Math.max(0, ocScrollTop + n); tui.requestRender(); }
-  scrollHalf(dir: number) { this.scrollBy(dir * Math.max(1, Math.floor(ocViewportH / 2))); }
-  scrollToTop() { ocScrollMode = true; ocScrollStick = false; ocScrollTop = 0; tui.requestRender(); }
-  scrollToBottom() { ocScrollMode = false; ocScrollStick = true; tui.requestRender(); }
+  scrollToBottom() { ocScrollStick = true; tui.requestRender(); }
   wheelBy(n: number) { ocScrollStick = false; ocScrollTop = Math.max(0, ocScrollTop + n); tui.requestRender(); }
-  enter() { ocScrollMode = true; ocScrollStick = false; view.showToast("scroll mode · j/k · Ctrl-d/u · gg/G · q to type"); tui.requestRender(); }
-  exit() { this.scrollToBottom(); }
-  handleKey(key: string): boolean {
-    if (!ocScrollMode) return false;
-    if (key === "q" || key === "\x1b") { this.exit(); refocusEditor(); return true; }
-    if (key === "j" || key === "\x1b[B") { this.scrollBy(1); return true; }
-    if (key === "k" || key === "\x1b[A") { this.scrollBy(-1); return true; }
-    if (key === "\x04") { this.scrollHalf(1); return true; }
-    if (key === "\x15") { this.scrollHalf(-1); return true; }
-    if (key === "g") { if ((this as any)._g) { (this as any)._g = false; this.scrollToTop(); } else (this as any)._g = true; return true; }
-    if (key === "G") { this.scrollToBottom(); return true; }
-    if (key === "/") { this.exit(); refocusEditor(); editor.setText("/find "); return true; }
-    (this as any)._g = false;
-    return true;
-  }
 }
 const ocScrollableChat = new OcScrollableChat();
-function ocUpdateViewport() {
-  const h = process.stdout.rows || (terminal as unknown as { height?: number }).height || 24;
-  ocViewportH = Math.max(5, h - 8);
+// the chat gets whatever rows the components below it don't use, measured each frame,
+// so a growing composer, plan bar or picker shrinks the chat instead of covering it
+function ocBottomComponents(): Component[] {
+  return [view.toastBar, composerGap, planBar, editor, chatBarChipsStrip];
 }
-function ocEnterScrollMode() { ocScrollableChat.enter(); }
+function ocAvailableRows(width: number): number {
+  const rows = process.stdout.rows || (terminal as unknown as { height?: number }).height || 24;
+  const above = 1; // the status bar is always one line
+  const below = ocBottomComponents().reduce((n, c) => n + c.render(width).length, 0);
+  return Math.max(3, rows - above - below);
+}
 let nativeScroll = false;
 function toggleNativeScroll() {
   if (!process.stdout.isTTY) return view.showToast("not a terminal");
@@ -170,7 +171,6 @@ function toggleNativeScroll() {
   }
   tui.requestRender(true);
 }
-function ocExitScrollMode() { ocScrollableChat.exit(); }
 
 const editor = new Composer({
   state: chatBarState,
@@ -285,6 +285,7 @@ function syncHotTimer(): void {
   }
 }
 function thinkSegText(): string {
+  if (effort === 0) return "think off";
   const word = "think " + effortName(effort).toLowerCase();
   if (effort !== HYPERCODE) return word;
   const phase = (Date.now() / 900) % 1;
@@ -445,19 +446,16 @@ if (process.stdin.isTTY) {
       }
       return;
     }
-    if (key === "\x0f" && !ocScrollMode) { ocEnterScrollMode(); return; }
-    if (!ocScrollMode) return;
-    ocScrollableChat.handleKey(key);
   });
 }
 
+tui.addChild(ocStatusBar);
 tui.addChild(ocScrollableChat);
 tui.addChild(view.toastBar);
 tui.addChild(composerGap);
 tui.addChild(planBar);
 tui.addChild(editor);
 tui.addChild(chatBarChipsStrip);
-tui.addChild(ocStatusBar);
 tui.setFocus(editor);
 
 view.status.setMode("IDLE");
@@ -1046,9 +1044,6 @@ editor.onSubmit = async (text: string) => {
 
 if (process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
 if (process.stdout.isTTY) {
-  ocUpdateViewport();
-  process.stdout.on("resize", ocUpdateViewport);
-  process.on("SIGWINCH", ocUpdateViewport);
   process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h");
   process.once("exit", () => { try { process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1049l"); } catch {} });
 }

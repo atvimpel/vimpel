@@ -156,6 +156,8 @@ json.dump(d, open(f,'w'), indent=2)
 
 set -euo pipefail
 
+# where the user ran vimpel from; the TUI and one-shot CLI work in this directory
+START_DIR="$(pwd)"
 PREFIX="${HOME}/.local/share/vimpel"
 DATA_DIR="${HOME}/.local/state/vimpel"
 PORT="${VIMPEL_PORT:-8800}"
@@ -189,7 +191,7 @@ if ! up; then
   if has_unit; then
     systemctl --user start "vimpel.service" || true
   else
-    "${PREFIX}/venv/bin/python" "${PREFIX}/backend/server.py" --port "${PORT}" >"${DATA_DIR}/server.log" 2>&1 &
+    (cd "${PREFIX}" && exec "${PREFIX}/venv/bin/python" "${PREFIX}/backend/server.py" --port "${PORT}") >"${DATA_DIR}/server.log" 2>&1 &
     SERVER_PID=$!
     STARTED=1
   fi
@@ -202,9 +204,11 @@ trap stop_server EXIT
 case "${1:-}" in
   ""|tui)
     [ "${1:-}" = "tui" ] && shift
+    cd "${START_DIR}"
     bun run "${PREFIX}/src/index.ts" "$@"
     ;;
   *)
+    cd "${START_DIR}"
     "${PREFIX}/venv/bin/python" "${PREFIX}/backend/cli.py" "$@"
     ;;
 esac

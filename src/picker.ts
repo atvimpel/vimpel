@@ -4,8 +4,8 @@ import {
   type SelectItem,
   type TUI,
 } from "@earendil-works/pi-tui";
-import type { Overlay } from "./composer.ts";
-import { titleLine, hintLine, cyan, bold, dim, MARK_ON, MARK_OFF } from "./style.ts";
+import { menuTone, type Overlay } from "./composer.ts";
+import { titleLine, hintLine, cyan, dim } from "./style.ts";
 
 const ROWS = 5;
 
@@ -105,17 +105,21 @@ export class Picker implements Overlay {
     const end = Math.min(n, start + ROWS);
     const labelW = n ? Math.min(24, Math.max(...list.slice(start, end).map((i) => visibleWidth(i.label)))) : 0;
 
+    // vertical compass: the rule runs above and below the window, each row is a stop,
+    // and the needle marks the selected one
+    if (n) out.push(dim("│"));
     for (let i = start; i < end; i++) {
       const it = list[i];
-      const selected = i === sel;
-      const marker = selected ? MARK_ON : MARK_OFF;
+      const d = Math.abs(i - sel);
+      const axis = menuTone(d, d === 0 ? "▶─" : "┼─");
       const labelText = truncateToWidth(it.label, labelW);
-      const label = selected ? bold(cyan(labelText)) : labelText;
+      const label = menuTone(d, labelText);
       const pad = " ".repeat(Math.max(0, labelW - visibleWidth(labelText)));
-      const descW = Math.max(0, w - 2 - labelW - 2);
+      const descW = Math.max(0, w - 3 - labelW - 2);
       const desc = it.description ? dim(truncateToWidth(it.description, descW)) : "";
-      out.push(truncateToWidth(marker + label + pad + (desc ? "  " + desc : ""), w));
+      out.push(truncateToWidth(axis + " " + label + pad + (desc ? "  " + desc : ""), w));
     }
+    if (n) out.push(dim("│"));
 
     out.push(hintLine(["↑↓ move", "enter pick", "esc close"], w));
     return out;

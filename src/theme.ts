@@ -10,12 +10,9 @@ export interface Palette {
 
 export const PALETTES: Record<string, Palette> = {
   terminal: {
-    text: "", dim: "dim", accent: "33", accentSoft: "93",
-    border: "90", userBg: "bg:100", userText: "", systemText: "dim",
-    toolPendingBg: "bg:100", toolSuccessBg: "bg:100", toolErrorBg: "bg:100",
-    toolTitle: "93", toolOutput: "dim", quote: "90", quoteBorder: "90",
-    code: "96", codeBlock: "bg:100", codeBorder: "90", link: "94",
-    error: "31", success: "32", heading: "93", body: "", metadata: "90", label: "96",
+    text: "", dim: "dim", accent: "", accentSoft: "", border: "dim", userBg: "", userText: "", systemText: "dim",
+    toolPendingBg: "", toolSuccessBg: "", toolErrorBg: "", toolTitle: "", toolOutput: "dim", quote: "dim", quoteBorder: "dim",
+    code: "", codeBlock: "", codeBorder: "dim", link: "", error: "31", success: "", heading: "", body: "", metadata: "dim", label: "",
   },
 };
 

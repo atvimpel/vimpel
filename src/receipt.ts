@@ -109,54 +109,13 @@ export function ocMakeReceipt(run: RunRecord, opts: {
   return rec;
 }
 
-export function ocReceiptLines(rec: Receipt, width: number, opts: { sessModel?: string; totalTokens?: number | null } = {}): string[] {
-  width = width > 0 ? width : 80;
-  const pad = " ".repeat(CFG.receiptIndent == null ? 0 : CFG.receiptIndent);
-  const plainLen = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length;
-  const tools = rec.tools ? rec.tools + (rec.tools === 1 ? " tool" : " tools") : "";
-  let files = "";
-  if (rec.files || rec.add || rec.del) {
-    const fp: string[] = [];
-    if (rec.files) fp.push(rec.files + (rec.files === 1 ? " file" : " files"));
-    if (rec.add || rec.del) fp.push("+" + rec.add + " \u2212" + rec.del);
-    files = fp.join(" ");
-  }
-  const vc = ocReceiptVia(rec, opts.sessModel || "");
-  const usageBit = rec.usage && (rec.usage.input != null || rec.usage.output != null)
-    ? "in " + (rec.usage.input == null ? "?" : ocTokFmt(rec.usage.input)) + " / out " + (rec.usage.output == null ? "?" : ocTokFmt(rec.usage.output))
+export function ocReceiptLines(rec: Receipt, _width: number, _opts: { sessModel?: string; totalTokens?: number | null } = {}): string[] {
+  const secs = Math.max(0, Math.round(rec.ms / 1000)) + "s";
+  const u = rec.usage;
+  const tok = u && (u.input != null || u.output != null)
+    ? ` (↑${u.input == null ? "?" : ocTokFmt(u.input)} ↓${u.output == null ? "?" : ocTokFmt(u.output)})`
     : "";
-  const parts = [
-    { t: tools, r: 4 }, { t: files, r: 2 }, { t: usageBit, r: 2 },
-    { t: ocReceiptTokens(rec, opts.totalTokens ?? null), r: 1 },
-    { t: vc.via, r: 0 }, { t: vc.cost, r: 3 },
-  ];
-  const fail = rec.failed ? red(rec.failed + " failed") : "";
-  let cells = CFG.receiptTimeline === false ? 0 : (width < 60 ? 10 : width < 100 ? 18 : 26);
-  let tl: { text: string; fams: string[] } | null = null, line = "";
-  const make = () => {
-    tl = cells ? ocTimeline(rec, cells) : null;
-    const head = dim(pad + "\u2514 " + ocDurFine(rec.ms)) + (tl ? dim("  ") + tl.text + dim("  ") : "");
-    const rest = parts.filter((p) => p.t).map((p) => dim(p.t));
-    if (fail) rest.push(fail);
-    line = head + (rest.length ? (tl ? dim(" ") : dim(" \u00b7 ")) + rest.join(dim(" \u00b7 ")) : "");
-  };
-  make();
-  while (plainLen(line) > width - 1) {
-    const alive = parts.filter((p) => p.t).sort((x, y) => x.r - y.r);
-    if (alive.length) alive[0].t = "";
-    else if (cells > 8) cells = 8;
-    else if (cells) cells = 0;
-    else break;
-    make();
-  }
-  const rows = [line];
-  if (tl && CFG.receiptLegend !== false) {
-    const G = CFG.receiptGlyph || "\u25b0";
-    const leg = [dim("· think")].concat(tl.fams.map((f) => (TL_COLORS[f] || dim)(G) + " " + dim(TL_LABELS[f] || f)));
-    const text = pad + "  " + leg.join("  ");
-    if (plainLen(text) <= width - 1) rows.push(text);
-  }
-  return rows;
+  return [dim(secs + tok)];
 }
 
 export function ocReceiptLine(rec: Receipt, width: number): string {
