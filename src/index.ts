@@ -153,7 +153,7 @@ const ocScrollableChat = new OcScrollableChat();
 // the chat gets whatever rows the components below it don't use, measured each frame,
 // so a growing composer, plan bar or picker shrinks the chat instead of covering it
 function ocBottomComponents(): Component[] {
-  return [view.toastBar, composerGap, planBar, queueBar, editor, chatBarChipsStrip];
+  return [view.toastBar, composerGap, planBar, queueBar, view.runStatus, editor, chatBarChipsStrip];
 }
 function ocAvailableRows(width: number): number {
   const rows = process.stdout.rows || (terminal as unknown as { height?: number }).height || 24;
@@ -519,6 +519,7 @@ tui.addChild(view.toastBar);
 tui.addChild(composerGap);
 tui.addChild(planBar);
 tui.addChild(queueBar);
+tui.addChild(view.runStatus);
 tui.addChild(editor);
 tui.addChild(chatBarChipsStrip);
 tui.setFocus(editor);

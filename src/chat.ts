@@ -10,6 +10,8 @@ import {
 } from "@earendil-works/pi-tui";
 import type { ChatEvent } from "./client.ts";
 import { ThinkingBlock } from "./thinking.ts";
+import { toolArgSummary, toolResultSummary } from "./tool-summary.ts";
+import { RunStatusLine } from "./run-status.ts";
 import { toolVerb, thinkVerb, nextThinkVerb } from "./verbs.ts";
 import { basename } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -444,63 +446,29 @@ export class ToolCard implements Component {
     return lines;
   }
   private buildLines(width: number, compact: boolean, indent: string): string[] {
-    const bullet = this.state === "failed" || this.state === "denied" ? red("✗") : this.state === "running" ? dim("·") : dim("✓");
-    const left = `${indent}${bullet} ${bold(ocToolDisplayName(this.name))}${this.target ? " " + this.target : ""}`;
-    const timeText = this.state === "running" ? "" : (this.secs < 1 ? "<1s" : `${this.secs}s`);
-    const gap = Math.max(1, width - visibleWidth(left) - timeText.length);
-    const head = left + (timeText ? " ".repeat(gap) + dim(timeText) : "");
-    const lines = [truncateToWidth(head, width)];
-    if (compact) {
-      if (this.out.trim()) lines[0] = truncateToWidth(head + dim("  · ctrl+o"), width);
-      return lines;
-    }
-    const hunks = ocDiffHunksFor(this.name, this.args);
-    if (hunks.length) {
-      const st = ocDiffStat(this.name, this.args);
-      const at = /at line (\d+)/.exec(this.out);
-      const startLine = at ? Number(at[1]) : 1;
-      const isNewFile = /^(write|create|create_file|write_file)$/.test(
-        String(this.name || "").toLowerCase().replace(/^.*[.:\/]/, ""),
-      );
-      const totalAdd = st?.add ?? hunks.reduce((s, h) => s + ocDiffHunkCounts(h).add, 0);
-      const totalDel = st?.del ?? hunks.reduce((s, h) => s + ocDiffHunkCounts(h).del, 0);
-      const statsText = `${green(`+${totalAdd}`)}${totalDel ? ` ${red(`-${totalDel}`)}` : ""}`;
-      let head: string;
-      if (hunks.length > 1) head = `${hunks.length} edits ${statsText}`;
-      else if (isNewFile) head = `${statsText} ${dim("· new file")}`;
-      else head = `${statsText}${at ? dim(` at line ${at[1]}`) : ""}`;
-      lines.push(truncateToWidth(`${indent}${head}`, width));
-      hunks.forEach((hunk, i) => {
-        if (hunks.length > 1) {
-          lines.push(truncateToWidth(
-            `${indent}Edit ${i + 1}/${hunks.length}${i === 0 && at ? dim(` at line ${at[1]}`) : ""}`,
-            width,
-          ));
-        }
-        if (ocDiffMode(width) === "split" && !isNewFile && ocDiffHasBothSides(hunk)) {
-          for (const l of ocDiffRenderSplit(hunk, width)) lines.push(truncateToWidth(indent + l.slice(2), width));
-        } else {
-          for (const l of ocDiffRenderUnified(hunk, width, startLine)) lines.push(truncateToWidth(indent + l.slice(2), width));
-        }
-      });
-      if (this.out.trim() && this.view.expandTools) {
-        for (const l of ocCleanToolOut(this.out).slice(0, 20)) lines.push(truncateToWidth(dim(`${indent}  ${l}`), width));
+    const argSummary = toolArgSummary(this.name, this.args);
+    const header = `${indent}● ${bold(ocToolDisplayName(this.name))}${argSummary ? `(${argSummary})` : ""}`;
+    const lines = [truncateToWidth(header, width)];
+    
+    if (this.state === "running") return lines;
+    if (compact) return lines;
+    
+    const resultSummary = toolResultSummary(this.name, this.args, this.out, this.state);
+    const resultPrefix = `${indent}  ⎿ `;
+    const resultColor = this.state === "failed" || this.state === "denied" ? red : dim;
+    lines.push(truncateToWidth(resultPrefix + resultColor(resultSummary), width));
+    
+    // show expanded output for failures or when explicitly expanded
+    if ((this.state === "failed" || this.view.expandTools) && this.out.trim()) {
+      const outputLines = ocCleanToolOut(this.out).slice(0, 20);
+      for (const l of outputLines) {
+        lines.push(truncateToWidth(indent + "    " + dim(l), width));
       }
-      return lines;
-    }
-    if (this.out.trim()) {
-      const all = ocCleanToolOut(this.out);
-      if (!this.view.expandTools) {
-        lines.push(truncateToWidth(dim(`${indent}└ Done (${all.length} line${all.length === 1 ? "" : "s"}) (ctrl+o to toggle)`), width));
-        return lines;
+      if (ocCleanToolOut(this.out).length > 20) {
+        lines.push(truncateToWidth(indent + "    " + dim(`… ${ocCleanToolOut(this.out).length - 20} more lines`), width));
       }
-      const CAP = 30;
-      const shown = all.slice(0, CAP);
-      shown.forEach((l, i) => lines.push(truncateToWidth(dim(`${indent}${i === 0 ? "└ " : "  "}${l}`), width)));
-      const hidden = all.length - shown.length;
-      if (hidden > 0) lines.push(truncateToWidth(dim(`${indent}  … ${hidden} more line${hidden === 1 ? "" : "s"} (truncated)`), width));
-      return lines;
     }
+    
     return lines;
   }
   invalidate() { this.cacheKey = ""; }
@@ -615,6 +583,7 @@ export class ChatView extends Container {
   readonly status = new StatusBar();
   readonly toastManager = new ToastManager();
   readonly toastBar = new ToastBar(this.toastManager);
+  readonly runStatus = new RunStatusLine();
 
   sessionId: string | null = null;
   sessCost: number | null = null;
@@ -655,6 +624,7 @@ export class ChatView extends Container {
     this.status.thinkVerb = thinkVerb();
     this.status.resetRunTokens();
     this.status.setMode("BUSY");
+    this.runStatus.start(this.status.thinkVerb);
   }
 
   private ensureGap(role: Role) {
@@ -842,6 +812,7 @@ export class ChatView extends Container {
             this.run.calls.push({ name: String(c.name || ""), t0: Date.now(), t1: null, failed: false });
           }
           this.status.setLiveTool(c.name, card.seed, card.startedAt);
+          this.runStatus.setToolName(c.name);
         }
         break;
       }
@@ -863,8 +834,13 @@ export class ChatView extends Container {
           if (Boolean(ev.denied) || /^\s*error/i.test(String(ev.out ?? ""))) this.run.failed++;
         }
         const running = Array.from(this.cards.values()).find((x) => x.state === "running");
-        if (running) this.status.setLiveTool(running.name, running.seed, running.startedAt);
-        else this.status.clearLiveTool();
+        if (running) {
+          this.status.setLiveTool(running.name, running.seed, running.startedAt);
+          this.runStatus.setToolName(running.name);
+        } else {
+          this.status.clearLiveTool();
+          this.runStatus.setVerb(this.status.thinkVerb);
+        }
         this.md = null; this.mdText = "";
         break;
       }
@@ -905,6 +881,7 @@ export class ChatView extends Container {
     this.status.update({ t: "status", phase: "done", detail: "done" });
     this.status.clearLiveTool();
     this.status.setMode("IDLE");
+    this.runStatus.stop();
     if (this.mdText.trim()) this.transcript.push({ role: "assistant", text: this.mdText });
     const run = this.run;
     let result = { ms: 0, bits: "", isError: false };
