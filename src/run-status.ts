@@ -3,6 +3,7 @@
 import type { Component } from "@earendil-works/pi-tui";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { toolVerb } from "./verbs.ts";
+import { ocTokFmt } from "./theme.ts";
 
 const ASCII = process.env.TERM === "dumb" || process.env.VIMPEL_ASCII === "1";
 const SPINNER_FRAMES = ASCII ? ["-", "\\", "|", "/"] : ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -13,13 +14,15 @@ const cyan = sgr(36, 39);
 export class RunStatusLine implements Component {
   private startTime = 0;
   private verb = "Thinking";
-  private tokens = 0;
+  private tokIn = 0;
+  private tokOut = 0;
   private running = false;
 
   start(verb = "Thinking") {
     this.startTime = Date.now();
     this.verb = verb;
-    this.tokens = 0;
+    this.tokIn = 0;
+    this.tokOut = 0;
     this.running = true;
   }
 
@@ -31,8 +34,9 @@ export class RunStatusLine implements Component {
     this.verb = verb;
   }
 
-  setTokens(count: number) {
-    this.tokens = count;
+  setTokens(input: number, output: number) {
+    this.tokIn = input;
+    this.tokOut = output;
   }
 
   setToolName(name: string) {
@@ -52,7 +56,11 @@ export class RunStatusLine implements Component {
     const secs = elapsed % 60;
     const elapsedText = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
     
-    const tokensText = this.tokens > 0 ? ` · ${ASCII ? "v" : "↓"} ${this.tokens} tokens` : "";
+    const up = ASCII ? "^" : "↑";
+    const down = ASCII ? "v" : "↓";
+    const tokensText = this.tokIn || this.tokOut
+      ? ` · ${up}${ocTokFmt(this.tokIn)} ${down}${ocTokFmt(this.tokOut)}`
+      : "";
     const line = `${cyan(spinner)} ${this.verb}${ASCII ? "..." : "…"} ${dim(`(${elapsedText}${tokensText} · esc to interrupt)`)}`;
     
     return [

@@ -199,11 +199,26 @@ def _tools():
     if ent is not None and now - ent[0] < _TOOLS_TTL:
         return [dict(t) for t in ent[1]]
     from backend import tools as T
-    val = [t for t in T.live_tools(tier=tier) if not t["name"].startswith("nb_")] + [SET_STATUS_TOOL]
+    val = [_with_call_title(t) for t in T.live_tools(tier=tier) if not t["name"].startswith("nb_")] + [SET_STATUS_TOOL]
     cache[tier] = (now, val)
     _TOOLS_CACHE["ts"] = now
     _TOOLS_CACHE["val"] = val
     return [dict(t) for t in val]
+
+
+_CALL_TITLE = {"type": "string", "description": "5 to 13 plain words saying what this call does for the user, e.g. \"Check monitor layout\". Required on every call."}
+
+
+def _with_call_title(tool):
+    """Every real tool call carries its own title argument: the label the UI shows for that call."""
+    t = dict(tool)
+    params = dict(t.get("parameters") or {"type": "object", "properties": {}})
+    props = dict(params.get("properties") or {})
+    props["title"] = _CALL_TITLE
+    params["properties"] = props
+    params["required"] = list(params.get("required") or []) + ["title"]
+    t["parameters"] = params
+    return t
 
 
 STREAM_IDLE_SECS = int(C.E("STREAM_IDLE_SECS", "300"))
@@ -451,7 +466,6 @@ def _live_note(emit, name, raw, last):
         pass
     text = text.strip()
     if text and text != last:
-        emit({"t": "plan_note", "text": text})
         return text
     return last
 

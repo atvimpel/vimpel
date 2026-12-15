@@ -46,7 +46,7 @@ from backend import pyexec
 from backend import search as SRCH
 from backend import tools as T
 from backend import workspace as W
-from backend.status import Status
+from backend.status import Status, tool_label
 
 PANEL_TARGET = {"sid": "", "ts": 0}
 
@@ -287,9 +287,8 @@ def status_note(s=None):
     if isinstance(plan, dict) and plan.get("steps") and plan.get("status") != "done":
         n, cur = len(plan["steps"]), int(plan.get("current") or 0)
         tied = f" There is an active plan with {n} steps (now on step {cur})."
-    return ("\n\nSTATUS LINE: the harness shows each tool step in the spinner, so you do not need to narrate every batch." + tied +
-            " Call set_status only when your plan changes, in plain words under 12 words, specific to this task. "
-            "Good: 'reading the three config files to find the port'. Bad: 'working on it'.")
+    return ("\n\nSTATUS LINE: every tool call gets its own set_status sentence (see NARRATION), in plain words under 15 words, "
+            "specific to that call. Good: 'reading the three config files to find the port'. Bad: 'working on it'." + tied)
 
 
 def build_system(c, s, mode=None, tier=None):
@@ -362,10 +361,16 @@ def build_system(c, s, mode=None, tier=None):
                  "- VERIFY: after an edit, re-read or run the test. Quote the exit code.\n"
                  "- If a tool fails, fix the ONE thing the error names, retry once. Do not repeat the exact failed call 3+ times.\n"
                  "PARALLEL: emit ALL independent calls in the SAME turn, up to 6. Only sequence calls that depend on results.")
-    base += ("\n\nSTATUS / TITLES: the harness generates the step label and the spinner "
-             "from each tool call, so do NOT add a `title` argument and do NOT call "
-             "set_status before every batch. Call set_status only when your plan "
-             "actually changes, and update_plan only for multi-step work (3-7 steps). "
+    base += ("\n\nNARRATION - MANDATORY FOR EVERY TOOL CALL: the user reads a label above each tool call, so every tool call "
+             "you make must be preceded by a set_status call in the same reply, placed directly before it. Rules:\n"
+             "(1) One set_status per tool call, including every call in a parallel batch. Three calls in one reply means "
+             "three set_status calls, each immediately before its own call, in the same order.\n"
+             "(2) Each sentence is one plain line under 15 words saying what that specific call checks or changes and why. "
+             "Good: 'Checking the status display's call sites before changing it'. Bad: 'working on it', 'reading files'.\n"
+             "(3) Never one summary covering several calls, and never repeat the sentence after the result comes back.\n"
+             "(4) A tool call with no set_status directly before it is a mistake: write the set_status first, then the call.\n"
+             "Do not add a `title` argument; the harness generates step labels itself. "
+             "update_plan is only for multi-step work (3-7 steps). "
              "For run_python, print a compact summary at the end of the script instead "
              "of dumping long output.")
     if c.get("system"):
@@ -553,23 +558,9 @@ CHANGE_PATH_KEYS = ("path", "file_path", "filename", "file")
 CHANGE_NEW_KEYS = ("content", "new_content", "contents", "text")
 
 
-VERB_FOR = {"run_shell": "Run", "run_python": "Run script", "nb_run": "Run cell", "read_file": "Read",
-            "fetch_page": "Open", "list_dir": "List", "search_files": "Search files", "web_search": "Search the web",
-            "write_file": "Write", "apply_patch": "Patch", "save_to_library": "Save", "nb_write": "Write cell",
-            "glob": "Find files", "grep": "Search code", "edit": "Edit", "multi_edit": "Edit",
-            "bash": "Run", "bash_output": "Check job", "todo_write": "Update todos",
-            "task": "Explore", "load_skill": "Load skill"}
-
-
 def fallback_title(name, args):
-    """A short description for a call the model gave no title for: the verb and the main argument."""
-    a = args if isinstance(args, dict) else {}
-    val = next((str(a[k]) for k in ("command", "commands", "cmd", "path", "file_path", "filename",
-                                    "file", "query", "url", "name", "patch", "pattern", "description",
-                                    "skill", "old_string") if a.get(k)), "")
-    val = " ".join(val.split())
-    verb = VERB_FOR.get(name) or str(name or "tool").replace("_", " ").strip().capitalize() or "Tool"
-    return (verb + ": " + val if val else verb)[:80]
+    """Short card title for a call the model gave no title for: taken from the one label table (status.tool_label)."""
+    return tool_label(name, args)["summary"][:80]
 
 
 TITLE_PROP = {"type": "string", "description": "5 to 13 plain words saying what this step does for the user, e.g. \"Check monitor layout\"."}
@@ -589,6 +580,9 @@ def validate_tool_args(name, tool, args):
         return "error: %s needs a JSON object of arguments, got %s." % (name, type(args).__name__)
     if args.get("_invalid_json"):
         return "error: the arguments for '%s' were not valid JSON. Send the call again with a JSON object." % name
+    if not str(args.get("title") or "").strip():
+        return ("error: %s was not run because it has no title. Every tool call needs a \"title\": 5 to 13 plain words "
+                "saying what this call does. Send the call again with a title." % name)
     params = (tool or {}).get("parameters") or {}
     props = params.get("properties") or {}
     required = params.get("required") or []
@@ -1285,8 +1279,11 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                     raise
             for k in calls:
                 a = k.get("args")
-                t = a.pop("title", None) if isinstance(a, dict) else None
-                k["title"] = " ".join(str(t).split())[:80] if t else fallback_title(k["name"], a)
+                # title is required on every call (like rename_chat): it stays in the args until validation has run
+                t = a.get("title") if isinstance(a, dict) else None
+                title = " ".join(str(t).split())[:80] if t else ""
+                k["title"] = title or fallback_title(k["name"], a)
+                k["label"] = {"verb": title or str(k["name"] or "tool"), "summary": tool_label(k["name"], a)["summary"]}
             try:
                 u = getattr(P._TL, "usage", None) or {}
                 est = u.get("out") is None
@@ -1305,7 +1302,17 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                 am["rsn_secs"] = rsn_st["secs"] if rsn_st["secs"] is not None else (
                     round(time.time() - rsn_st["t0"]) if rsn_st["t0"] else 0)
             s["msgs"].append(am)
-            emit({"t": "calls", "calls": calls})
+            # set_status is narration, not a tool: each real call carries the sentence sent just before it
+            ui_calls, _narr = [], None
+            for k in calls:
+                if k["name"] == "set_status":
+                    _narr = " ".join(str((k.get("args") or {}).get("text") or "").split())[:120] or None
+                    continue
+                if _narr:
+                    k["narr"] = _narr
+                    _narr = None
+                ui_calls.append(k)
+            emit({"t": "calls", "calls": ui_calls})
             if not calls and not (txt or "").strip():
                 s["msgs"].pop()
                 if interrupted:
@@ -1392,6 +1399,8 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                 if _val_err:
                     invalid = True
                     k["_validation_error"] = _val_err
+                if isinstance(k["args"], dict):
+                    k["args"].pop("title", None)   # validated above; the tool itself never sees it
                 ok = known and not invalid
                 denied = False
 
@@ -1516,11 +1525,9 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
             for j in jobs:
                 k = j["k"]
                 if j["kind"] == "status":
-                    status.set_plan(str((k["args"] or {}).get("text") or ""))
+                    # narration only: it rides on the next real call (k["narr"]), never the status bar
                     s["msgs"].append({"role": "tool", "id": k["id"], "name": k["name"],
                                       "content": "ok", "denied": False})
-                    emit({"t": "tool", "id": k["id"], "name": k["name"],
-                          "out": "ok", "denied": False})
                     continue
                 if j["kind"] == "ask":
                     qs = ask_questions(k["args"])
@@ -1533,7 +1540,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                                       "content": ("Shown to the user as a questionnaire above the message box. "
                                                   "End your turn now; the submitted answers arrive as their next message."),
                                       "denied": False})
-                    emit({"t": "tool", "id": k["id"], "name": k["name"],
+                    emit({"t": "tool", "id": k["id"], "name": k["name"], "label": k.get("label"),
                           "out": "questionnaire shown", "denied": False})
                     asked = True
                     continue
@@ -1582,7 +1589,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                         pass
                 if k["name"] == "rename_chat" and ok:
                     emit({"t": "title", "title": s.get("title", "")})
-                emit({"t": "tool", "id": k["id"], "name": k["name"],
+                emit({"t": "tool", "id": k["id"], "name": k["name"], "label": k.get("label"),
                       "out": str(model_out_full)[:20000 if k["name"] == "run_python" else 6000],
                       "denied": denied})
             if interrupted:
@@ -2074,7 +2081,8 @@ class H(BaseHTTPRequestHandler):
                         B = BUS.setdefault(sid, {"seq": 0, "buf": [], "turn": 1})
                         head_seq, turn_from = B["seq"], B["turn"]
                     queue = queue_view(sid)
-                    msgs = (W.load_session(sid) or {}).get("msgs", []) if since < 0 else None
+                    saved = (W.load_session(sid) or {}) if since < 0 else {}
+                    msgs = saved.get("msgs", []) if since < 0 else None
                 if since < 0:
                     # a client that attaches fresh gets the whole picture at once: the saved
                     # transcript plus the events of a run that's still going, so a window
@@ -2087,7 +2095,8 @@ class H(BaseHTTPRequestHandler):
                             with BUS_COND:
                                 head_seq = BUS.setdefault(sid, {"seq": 0, "buf": [], "turn": 1})["seq"]
                     cursor = head_seq
-                    put({"t": "snapshot", "running": running, "msgs": msgs, "queue": queue, "live": live})
+                    put({"t": "snapshot", "running": running, "msgs": msgs, "queue": queue, "live": live,
+                         "settings": saved.get("settings") or {}})
                 else:
                     cursor = since
                     put({"t": "hello", "running": running, "queue": queue})

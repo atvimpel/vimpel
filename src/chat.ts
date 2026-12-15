@@ -92,7 +92,7 @@ class Hang implements Component {
 }
 
 const USER_ICON = "> ";
-const TOOL_GUIDE = "│ ";
+const TOOL_GUIDE = "";
 const replyText = (raw: string) => raw.replace(/^\s+/, "");
 export { ocTokFmt };
 export function sparkline(samples: number[]): string {
@@ -127,13 +127,10 @@ function ocCleanToolOut(out: string): string[] {
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines;
 }
-function ocToolDisplayName(name: string): string {
-  const k = String(name || "").toLowerCase().replace(/^.*[.:\/]/, "");
-  if (/^(read|list_dir|ls|glob|grep|cat|search|find)$/.test(k)) return "Read";
-  if (/^(edit|str_replace|replace|multiedit|multi_edit)$/.test(k)) return "Edit";
-  if (/^(write|create|create_file|write_file)$/.test(k)) return "Write";
-  if (/^(bash|run_shell|exec|shell|run|run_python)$/.test(k)) return "Bash";
-  return String(name || "tool");
+// the card name comes from the server's label (status.tool_label); this only covers a call that arrived without one
+export type ToolLabel = { verb: string; summary: string };
+function verbOf(name: string, label?: ToolLabel | null): string {
+  return label?.verb || toolVerb(name) || String(name || "tool");
 }
 function targetOf(name: string, args: Record<string, unknown>): string {
   const base0 = String(name || "").toLowerCase().replace(/^.*[.:\/]/, "");
@@ -322,11 +319,8 @@ export class StatusBar implements Component {
     if (CFG.vimStatusMode !== false) {
       const m = this.mode;
       const tone = m === "CMD" ? cyan : m === "QUEUED" ? green : dim;
-      if (m === "BUSY") {
-        left.push(" " + this.busyText() + " ");
-      } else {
-        left.push(tone(" " + m.toLowerCase() + " "));
-      }
+      // while a run is going, the verb, spinner, timer and tokens live in the rule above the composer
+      if (m !== "BUSY") left.push(tone(" " + m.toLowerCase() + " "));
     }
     if (CFG.vimStatusProject !== false) {
       try { const base = basename(process.cwd()); if (base) left.push(dim("in:" + base)); } catch {}
@@ -420,6 +414,10 @@ export class ToolCard implements Component {
   startedAt: number;
   secs = 0;
   state: "running" | "ok" | "denied" | "failed" = "running";
+  // the sentence the model wrote just before this call, shown as its label
+  narr = "";
+  // the server's verb and summary for this call (status.tool_label)
+  label: ToolLabel | null = null;
   out = "";
   private view: ChatView;
   // a card's lines only change when its state, timing or expanded-ness does, so
@@ -447,8 +445,14 @@ export class ToolCard implements Component {
   }
   private buildLines(width: number, compact: boolean, indent: string): string[] {
     const argSummary = toolArgSummary(this.name, this.args);
-    const header = `${indent}● ${bold(ocToolDisplayName(this.name))}${argSummary ? `(${argSummary})` : ""}`;
+    // the title is plain prose describing what this call is doing: the model's own
+    // summary for the call when the server sent one, otherwise a verb + target sentence.
+    // no parenthesised args here — those go on their own detail line underneath.
+    const title = this.label?.summary || [verbOf(this.name, this.label), this.target].filter(Boolean).join(" ");
+    const header = `${indent}● ${bold(title)}`;
     const lines = [truncateToWidth(header, width)];
+    if (argSummary) lines.push(truncateToWidth(`${indent}  ${dim(argSummary)}`, width));
+    if (this.narr) lines.unshift(truncateToWidth(`${indent}▸ ${dim(this.narr)}`, width));
     
     if (this.state === "running") return lines;
     if (compact) return lines;
@@ -490,15 +494,21 @@ export class ToolGroup implements Component {
     if (key === this.cacheKey) return this.cacheLines;
     const expanded = this.view.expandTools;
     
-    // compact group header: list each tool once
-    const lines: string[] = [];
-    for (const c of cards) {
-      const argSummary = toolArgSummary(c.name, c.args);
-      const header = `${TOOL_GUIDE}● ${bold(ocToolDisplayName(c.name))}${argSummary ? `(${argSummary})` : ""}`;
-      lines.push(truncateToWidth(header, width));
+    // collapsed: the whole parallel run on one line, one status glyph per call, no guide or edge padding
+    if (!expanded) {
+      const parts = cards.map((c) => {
+        const title = c.label?.summary || [verbOf(c.name, c.label), c.target].filter(Boolean).join(" ");
+        const status = c.state === "running" ? dim("…") : c.state === "ok" ? green("✓") : red("✗");
+        return `● ${bold(title)} ${status}`;
+      });
+      const narrs = cards.filter((c) => c.narr).map((c) => truncateToWidth(`${TOOL_GUIDE}▸ ${dim(c.narr)}`, width));
+      const oneLine = [...narrs, truncateToWidth(parts.join("  "), width)];
+      this.cacheKey = key;
+      this.cacheLines = oneLine;
+      return oneLine;
     }
+    const lines: string[] = [];
     
-    if (!expanded) { this.cacheKey = key; this.cacheLines = lines; return lines; }
     
     // expanded: show each card's full output
     lines.length = 0;
@@ -732,6 +742,10 @@ export class ChatView extends Container {
     }
     return this.md;
   }
+  // the rule above the composer carries the run's output tokens, so the top bar no longer needs them
+  private syncRunTokens() {
+    this.runStatus.setTokens(this.status.runIn, this.status.runOut + this.status.runDraft);
+  }
   private noteCodeBlock(text: string) {
     if (!text.includes("```")) return;
     const found = lastCodeBlockIn(text);
@@ -779,12 +793,14 @@ export class ChatView extends Container {
         this.ensureMarkdown().setText(replyText(this.mdText));
         this.noteCodeBlock(this.mdText);
         this.status.setDraft(this.mdText.length);
+        this.syncRunTokens();
         break;
       case "usage": {
         const out = typeof ev.out === "number" ? ev.out : (typeof ev.output === "number" ? ev.output : undefined);
         const input = typeof ev.in === "number" ? ev.in : (typeof ev.input === "number" ? ev.input : (typeof ev.inputTokens === "number" ? ev.inputTokens : undefined));
         this.status.setUsage(out, input);
         this.status.addUsage(out, input);
+        this.syncRunTokens();
         if (typeof ev.est === "number" && !this.status.outTokens) this.status.setUsage(ev.est, undefined);
         const costInfo = ev.cost != null || ev.costUsd != null || ev.estimatedCostUsd != null || ev.totalCostUsd != null || ev.usage ? (ev.usage && typeof ev.usage === "object" ? { ...ev.usage, model: ev.model || this.sessModel } : { ...ev, model: ev.model || this.sessModel }) : null;
         if (costInfo) {
@@ -806,6 +822,8 @@ export class ChatView extends Container {
           const args = c.args ?? {};
           this.pendingArgs.set(c.id, args);
           const card = new ToolCard(this, c.name, targetOf(c.name, args), args);
+          card.narr = String((c as { narr?: string }).narr ?? "");
+          card.label = ((c as { label?: ToolLabel }).label) ?? null;
           this.cards.set(c.id, card);
           this.lastCard = card;
           this.groupFor().add(card);
@@ -813,16 +831,16 @@ export class ChatView extends Container {
             this.run.tools++;
             this.run.calls.push({ name: String(c.name || ""), t0: Date.now(), t1: null, failed: false });
           }
-          this.status.setLiveTool(c.name, card.seed, card.startedAt);
-          this.runStatus.setToolName(c.name);
         }
         break;
       }
       case "tool": {
+        if (ev.name === "set_status") break;   // narration, never a card
         let card = this.cards.get(ev.id);
         if (!card) {
           const args = this.pendingArgs.get(ev.id) ?? {};
           card = new ToolCard(this, ev.name ?? "tool", targetOf(ev.name ?? "", args), args);
+          card.label = (ev as { label?: ToolLabel }).label ?? null;
           this.groupFor().add(card);
         }
         card.finish(String(ev.out ?? ""), Boolean(ev.denied));
@@ -834,14 +852,6 @@ export class ChatView extends Container {
           const st = ocDiffStat(ev.name ?? "", this.pendingArgs.get(ev.id) ?? {});
           if (st) { for (const f of st.files) this.run.files.add(f); this.run.add += st.add; this.run.del += st.del; }
           if (Boolean(ev.denied) || /^\s*error/i.test(String(ev.out ?? ""))) this.run.failed++;
-        }
-        const running = Array.from(this.cards.values()).find((x) => x.state === "running");
-        if (running) {
-          this.status.setLiveTool(running.name, running.seed, running.startedAt);
-          this.runStatus.setToolName(running.name);
-        } else {
-          this.status.clearLiveTool();
-          this.runStatus.setVerb(this.status.thinkVerb);
         }
         this.md = null; this.mdText = "";
         break;

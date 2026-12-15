@@ -9,7 +9,7 @@ import {
 import { ChatView, parseGitStatus, pushPromptHistory } from "./chat.ts";
 import { streamChat, streamBus, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, getContext, postConfig, postChatSettings, postQueue, injectQueue, getQueue, clearQueue, modelLabelFromList, type ModelList, type SessionRow, type ChatEvent, type QueueRow } from "./client.ts";
 import { openPicker, pickerOpen } from "./picker.ts";
-import { CFG, ocDur, ocRand, ORANGE_RAMP } from "./theme.ts";
+import { CFG, ocDur, ocRand, ocTokFmt, ORANGE_RAMP } from "./theme.ts";
 import { ocGreeterBlock, ocSessionTip } from "./greeter.ts";
 import { clampEffort, effortName, effortSettings, effortPickerItems, parseEffort, effortSummary, type EffortLevel } from "./effort.ts";
 import { ChatBarChips, QueueBar, chatBarBorderColor, chatBarShortIds, type ChatBarSeg } from "./chatbar.ts";
@@ -66,13 +66,15 @@ const chatBarState = {
   },
   getBottomSegs: (): ChatBarSeg[] => {
     const segs: ChatBarSeg[] = [];
-    if (chatBarBusy) segs.push({ p: 0, t: "working", k: "accent" });
-    else if (lastDone && lastDone.bits) segs.push({ p: 0, t: `${lastDone.isError ? "✗" : "✓"} ${lastDone.bits}`, k: lastDone.isError ? "red" : "dim" });
+    // while a run is going, its state is shown only in the rule above the composer
+    if (!chatBarBusy && lastDone && lastDone.bits) segs.push({ p: 0, t: `${lastDone.isError ? "✗" : "✓"} ${lastDone.bits}`, k: lastDone.isError ? "red" : "dim" });
     segs.push({ p: 2, t: thinkSegText(), k: "dim" });
     if (CFG.vimStatusClock !== false) segs.push({ p: 0, t: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), k: "dim" });
-    let typed = "";
-    try { typed = editor.getText(); } catch { typed = ""; }
     if (incognito) segs.push({ p: 3, t: "incognito", k: "session" });
+    // moved out of the old standalone status bar: tokens in/out, the active model, and the run summary
+    const { inTokens, outTokens } = view.status;
+    if (inTokens || outTokens) segs.push({ p: 2.3, t: `↑${ocTokFmt(inTokens)} ↓${ocTokFmt(outTokens)}`, k: "dim" });
+    if (modelLabel) segs.push({ p: 2.6, t: modelLabel, k: "dim" });
     return segs;
   },
   getImages: (): string[] => [],
@@ -118,14 +120,6 @@ function ocViewTop(lines: string[], h: number): number {
   const maxTop = Math.max(0, lines.length - h);
   return ocScrollStick ? maxTop : Math.min(Math.max(0, ocScrollTop), maxTop);
 }
-class OcStatusBar implements Component {
-  render(width: number): string[] {
-    const lines = view.status.render(width);
-    return lines.length ? [lines[0] ?? ""] : [""];
-  }
-  invalidate() {}
-}
-const ocStatusBar = new OcStatusBar();
 class OcScrollableChat implements Component {
   render(width: number): string[] {
     const lines = view.render(width);
@@ -157,9 +151,8 @@ function ocBottomComponents(): Component[] {
 }
 function ocAvailableRows(width: number): number {
   const rows = process.stdout.rows || (terminal as unknown as { height?: number }).height || 24;
-  const above = 1; // the status bar is always one line
   const below = ocBottomComponents().reduce((n, c) => n + c.render(width).length, 0);
-  return Math.max(3, rows - above - below);
+  return Math.max(3, rows - below);
 }
 let nativeScroll = false;
 function toggleNativeScroll() {
@@ -513,7 +506,6 @@ if (process.stdin.isTTY) {
   });
 }
 
-tui.addChild(ocStatusBar);
 tui.addChild(ocScrollableChat);
 tui.addChild(view.toastBar);
 tui.addChild(composerGap);
@@ -738,14 +730,20 @@ function reasoningOf(m: any): string {
   }
   return "";
 }
-function callsOf(m: any): { id: string; name: string; args: Record<string, unknown> }[] {
+function callsOf(m: any): { id: string; name: string; args: Record<string, unknown>; narr?: string; label?: { verb: string; summary: string } | null }[] {
   const raw = m.tool_calls ?? m.calls ?? [];
   if (Array.isArray(raw) && raw.length) {
-    return raw.map((c: any, i: number) => ({
-      id: String(c.id ?? c.tool_call_id ?? `replayed-${i}`),
-      name: String(c.name ?? c.function?.name ?? c.tool ?? "tool"),
-      args: (c.args ?? c.input ?? c.function?.arguments ?? {}) as Record<string, unknown>,
-    }));
+    // set_status lines are narration: they ride on the call after them, not as tools of their own
+    const out: { id: string; name: string; args: Record<string, unknown>; narr?: string; label?: { verb: string; summary: string } | null }[] = [];
+    let narr: string | undefined;
+    raw.forEach((c: any, i: number) => {
+      const name = String(c.name ?? c.function?.name ?? c.tool ?? "tool");
+      const args = (c.args ?? c.input ?? c.function?.arguments ?? {}) as Record<string, unknown>;
+      if (name === "set_status") { narr = String(args.text ?? "").trim() || undefined; return; }
+      out.push({ id: String(c.id ?? c.tool_call_id ?? `replayed-${i}`), name, args, narr, label: c.label ?? null });
+      narr = undefined;
+    });
+    return out;
   }
   if (Array.isArray(m.content)) {
     return m.content.filter((b: any) => b && b.type === "tool_use").map((b: any, i: number) => ({
@@ -757,21 +755,32 @@ function callsOf(m: any): { id: string; name: string; args: Record<string, unkno
   return [];
 }
 
+// the model a chat was using, as a readable label. a saved "provider::model" reads well even before the list loads
+function labelForSpec(spec: string | null): string {
+  if (!spec) return "default";
+  const sep = spec.indexOf("::");
+  if (sep >= 0) return friendlyModelLabel(spec.slice(0, sep), spec.slice(sep + 2));
+  if (modelListCache) return modelLabelFromList(modelListCache, spec) ?? spec;
+  return spec;
+}
+
+// a chat's own settings win over whatever the last chat used: a chat with no model set goes back to the default
+function applyChatSettings(st?: Record<string, unknown>): void {
+  if (!st) return;
+  model = typeof st.model === "string" && st.model ? st.model : null;
+  if (typeof st.thinking_level === "number") effort = clampEffort(st.thinking_level);
+  if (typeof st.show_thinking === "boolean") view.showThinking = st.show_thinking;
+  if (typeof st.expand_tools === "boolean") view.expandTools = st.expand_tools;
+  modelLabel = labelForSpec(model);
+}
+
 function replay(title: string, msgs: any[], opts: { quiet?: boolean; settings?: Record<string, unknown> } = {}) {
   view.reset();
-  if (opts.settings) {
-    if (typeof opts.settings.model === "string") model = opts.settings.model;
-    if (typeof opts.settings.thinking_level === "number") effort = clampEffort(opts.settings.thinking_level);
-    if (typeof opts.settings.show_thinking === "boolean") view.showThinking = opts.settings.show_thinking;
-    if (typeof opts.settings.expand_tools === "boolean") view.expandTools = opts.settings.expand_tools;
-  }
-  if (modelListCache && model) {
-    modelLabel = modelLabelFromList(modelListCache, model);
-  } else {
-    modelLabel = model || "";
-  }
+  applyChatSettings(opts.settings);
   view.setSessModel(modelLabel || "default");
   view.setEffort(effortName(effort));
+  // labels live on the assistant's calls; a replayed tool result takes its label from the call it answers
+  const labelById = new Map<string, { verb: string; summary: string } | null>();
   for (const m of msgs) {
     const text = textOf(m);
     if (m.role === "user") { if (text.trim()) view.addUser(text); }
@@ -779,12 +788,15 @@ function replay(title: string, msgs: any[], opts: { quiet?: boolean; settings?: 
       const reasoning = reasoningOf(m);
       if (reasoning.trim()) view.apply({ t: "reasoning", text: reasoning });
       const calls = callsOf(m);
+      for (const c of calls) labelById.set(c.id, c.label ?? null);
       if (calls.length) view.apply({ t: "calls", calls });
       if (text.trim()) { view.apply({ t: "start" }); view.apply({ t: "delta", text }); }
     } else if (m.role === "tool") {
+      if (String(m.name ?? m.tool ?? "") === "set_status") continue;
       view.apply({
         t: "tool", id: String(m.id ?? m.tool_call_id ?? m.tool_use_id ?? "replayed"),
         name: String(m.name ?? m.tool ?? "tool"), out: text, denied: Boolean(m.denied),
+        label: labelById.get(String(m.id ?? m.tool_call_id ?? m.tool_use_id ?? "replayed")) ?? null,
       });
     } else if (m.role === "system") { if (text.trim()) view.addSystem(text); }
   }
@@ -849,7 +861,7 @@ async function applySnapshot(ev: ChatEvent): Promise<void> {
   const label = liveLabel;
   liveLabel = "";
   if (!msgs.length && !running) { if (label) view.showToast(`resumed: ${label}`); return; }
-  replay(label, msgs, { quiet: !label });
+  replay(label, msgs, { quiet: !label, settings: ev.settings });
   setQueue(ev.queue);
   if (running) {
     liveRemote = true;
@@ -953,28 +965,9 @@ function openChat(id: string, label: string): void {
 
 // on start: hand the last chats back, so closing the window by accident costs nothing
 async function startup(): Promise<void> {
+  // start on a fresh chat with no picker; saved chats are still reachable through /sessions
   attachLive(sid);
   void refreshCtx(sid);
-  let rows: SessionRow[] = [];
-  try { rows = (await listSessions()).filter((r) => !incognitoIds.has(r.id) && !r.archived); } catch { return; }
-  if (!rows.length) return;
-  const when = (r: SessionRow) => `${new Date(r.updated).toLocaleString()}${r.running ? " • still running" : ""}`;
-  const last = rows[0];
-  view.status.setMode("PICKER");
-  const h = openPicker({
-    tui, above: editor, title: "welcome back",
-    onClose: refocusEditor,
-    onPick: (item) => {
-      if (item.value === "__new") return runCommand("/new");
-      openChat(item.value, item.label);
-    },
-  });
-  h.setItems([
-    { value: last.id, label: last.title || "untitled", description: `resume · ${when(last)}` },
-    { value: "__new", label: "new chat", description: "start fresh" },
-    ...rows.slice(1, 9).map((r) => ({ value: r.id, label: r.title || "untitled", description: when(r) })),
-  ]);
-  tui.requestRender();
 }
 
 async function openModels() {
