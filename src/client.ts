@@ -26,17 +26,17 @@ export interface ModelList {
   custom: { id: string; alias: string; name?: string; backend: string; model: string }[];
 }
 
-export function modelLabelFromList(list: ModelList): string | null {
+export function modelLabelFromList(list: ModelList, modelId?: string): string | null {
+  const targetModel = modelId ?? list.current;
   const alias = typeof list.alias === "string" ? list.alias : null;
-  if (alias) {
-    const found = (list.custom ?? []).find((x) => x.alias === alias || x.id === alias);
+  if (alias && targetModel?.startsWith("alias:")) {
+    const found = (list.custom ?? []).find((x) => x.alias === alias || x.id === alias || `alias:${x.id}` === targetModel);
     if (found) return found.name || `${found.backend}/${found.model}`;
   }
-  const current = typeof list.current === "string" ? list.current : "";
-  if (!current) return null;
-  if (current.includes("/")) return current;
+  if (!targetModel) return null;
+  if (targetModel.includes("/")) return targetModel;
   const backend = typeof list.backend === "string" ? list.backend : "";
-  return backend ? `${backend}/${current}` : current;
+  return backend ? `${backend}/${targetModel}` : targetModel;
 }
 
 export interface SessionRow {
@@ -156,7 +156,7 @@ export const listModels = () => getJson<ModelList>("/api/models");
 export const listSessions = () => getJson<SessionRow[]>("/api/sessions");
 
 export const loadSession = (sid: string) =>
-  getJson<{ id?: string; title?: string; msgs: any[]; running?: boolean; plan?: unknown }>(`/api/session/${encodeURIComponent(sid)}`);
+  getJson<{ id?: string; title?: string; msgs: any[]; running?: boolean; plan?: unknown; settings?: Record<string, unknown> }>(`/api/session/${encodeURIComponent(sid)}`);
 
 export const newSid = () => crypto.randomUUID();
 
@@ -191,6 +191,19 @@ export const postQueue = (sid: string, text: string) =>
 // ctrl+enter: the model reads this one at its next step, inside the running reply
 export const injectQueue = (sid: string, id: string) =>
   postJson<{ ok?: boolean; id?: string; queue: QueueRow[] }>("/api/queue/inject", { sid, id });
+
+export const getQueue = async (sid: string): Promise<QueueRow[]> => {
+  const path = `/api/queue/${encodeURIComponent(sid)}`;
+  const res = await fetch(`${BASE}${path}`);
+  if (!res.ok) throw new Error(`${path} failed: HTTP ${res.status}`);
+  return ((await res.json()) as { queue?: QueueRow[] }).queue ?? [];
+};
+
+export const clearQueue = async (sid: string): Promise<void> => {
+  const path = `/api/queue/${encodeURIComponent(sid)}`;
+  const res = await fetch(`${BASE}${path}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`${path} failed: HTTP ${res.status}`);
+};
 
 // ---- stop: tell the server to end the reply, then wait until it has ----
 export const postStop = (sid: string) =>

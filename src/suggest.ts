@@ -13,6 +13,7 @@ export const SLASH: Suggestion[] = [
   { label: "permissions", value: "/permissions", description: "manual or auto permission mode" },
   { label: "stop", value: "/stop", description: "stop the running reply" },
   { label: "cancel", value: "/cancel", description: "stop the running reply" },
+  { label: "queue", value: "/queue", description: "clear queued messages" },
   { label: "sessions", value: "/sessions", description: "open a saved chat" },
   { label: "model", value: "/model", description: "pick the model for the next reply" },
   { label: "effort", value: "/effort", description: "set reasoning effort" },

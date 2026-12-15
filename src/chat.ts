@@ -90,6 +90,7 @@ class Hang implements Component {
 }
 
 const USER_ICON = "> ";
+const TOOL_GUIDE = "│ ";
 const replyText = (raw: string) => raw.replace(/^\s+/, "");
 export { ocTokFmt };
 export function sparkline(samples: number[]): string {
@@ -347,9 +348,6 @@ export class StatusBar implements Component {
     if (CFG.vimStatusCost !== false && this.sessCost != null) {
       right.push({ key: "cost", text: this.sessCost < 0.01 ? "<$0.01" : "$" + this.sessCost.toFixed(2), priority: 4 });
     }
-    if (CFG.vimStatusClock !== false) {
-      right.push({ key: "clock", text: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), priority: 6 });
-    }
     const joinLeft = () => left.join(" ");
     const joinRight = () => right.map((x) => x.text).join(sep);
     const vis = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length;
@@ -437,7 +435,7 @@ export class ToolCard implements Component {
     this.state = denied ? "denied" : /^\s*error/i.test(this.out) ? "failed" : "ok";
     this.cacheKey = "";
   }
-  render(width: number, compact = false, indent = "  "): string[] {
+  render(width: number, compact = false, indent = TOOL_GUIDE): string[] {
     const key = `${width}|${compact ? 1 : 0}|${indent}|${this.state}|${this.secs}|${this.out.length}|${this.view.expandTools ? 1 : 0}`;
     if (key === this.cacheKey) return this.cacheLines;
     const lines = this.buildLines(width, compact, indent);
@@ -480,9 +478,9 @@ export class ToolCard implements Component {
           ));
         }
         if (ocDiffMode(width) === "split" && !isNewFile && ocDiffHasBothSides(hunk)) {
-          for (const l of ocDiffRenderSplit(hunk, width)) lines.push(truncateToWidth(l, width));
+          for (const l of ocDiffRenderSplit(hunk, width)) lines.push(truncateToWidth(indent + l.slice(2), width));
         } else {
-          for (const l of ocDiffRenderUnified(hunk, width, startLine)) lines.push(truncateToWidth(l, width));
+          for (const l of ocDiffRenderUnified(hunk, width, startLine)) lines.push(truncateToWidth(indent + l.slice(2), width));
         }
       });
       if (this.out.trim() && this.view.expandTools) {
@@ -518,7 +516,7 @@ export class ToolGroup implements Component {
   add(card: ToolCard) { this.cards.push(card); this.cacheKey = ""; }
   render(width: number): string[] {
     const cards = this.cards;
-    if (cards.length <= 1) return cards.flatMap((c) => c.render(width));
+    if (cards.length <= 1) return cards.flatMap((c) => c.render(width, false, TOOL_GUIDE));
     const key = `${width}|${this.view.expandTools ? 1 : 0}|${cards.length}|` +
       cards.map((c) => c.state + ":" + c.secs + ":" + c.out.length).join(",");
     if (key === this.cacheKey) return this.cacheLines;
@@ -533,9 +531,9 @@ export class ToolGroup implements Component {
     const hint = expanded ? "" : dim("  · ctrl+o expand");
     const failedText = bad ? ` ${red(`· ${bad} failed`)}` : "";
     const bar = bad ? red("▌") : dim("▌");
-    const lines = [truncateToWidth(`  ${bar} ${bold(names)}${failedText}${timing}${hint}`, width)];
+    const lines = [truncateToWidth(`${TOOL_GUIDE}${bar} ${bold(names)}${failedText}${timing}${hint}`, width)];
     if (!expanded) { this.cacheKey = key; this.cacheLines = lines; return lines; }
-    for (const c of cards) lines.push(...c.render(width, false, "    "));
+    for (const c of cards) lines.push(...c.render(width, false, TOOL_GUIDE + "  "));
     this.cacheKey = key; this.cacheLines = lines;
     return lines;
   }

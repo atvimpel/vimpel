@@ -2323,10 +2323,14 @@ class H(BaseHTTPRequestHandler):
             shutil.rmtree(C.workspace_dir(sid), ignore_errors=True)
         elif path.startswith("/api/queue/"):
             parts = path.split("/")
-            if len(parts) == 5:
-                sid, mid = os.path.basename(parts[3]), os.path.basename(parts[4])
+            if len(parts) in (4, 5):
+                sid = os.path.basename(parts[3])
                 with sess_lock(sid):
-                    QUEUE[sid] = [x for x in (QUEUE.get(sid) or []) if x["id"] != mid]
+                    if len(parts) == 5:
+                        mid = os.path.basename(parts[4])
+                        QUEUE[sid] = [x for x in (QUEUE.get(sid) or []) if x["id"] != mid]
+                    else:
+                        QUEUE.pop(sid, None)
                     bus_push(sid, {"t": "queue", "queue": queue_view(sid)})
                 self.js({"queue": queue_view(sid)})
                 return
@@ -2639,7 +2643,7 @@ class H(BaseHTTPRequestHandler):
             sid = os.path.basename(str(b.get("sid", "")))
             st = b.get("settings") or {}
             keep = {k: st[k] for k in ("temperature", "reasoning_effort", "thinking_level", "auto",
-                                        "system", "model", "skills") if k in st}
+                                        "system", "model", "skills", "show_thinking", "expand_tools") if k in st}
             x = W.load_session(sid)
             if not x:
                 return self.js(keep)

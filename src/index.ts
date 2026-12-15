@@ -7,7 +7,7 @@ import {
   type SelectItem,
 } from "@earendil-works/pi-tui";
 import { ChatView, parseGitStatus, pushPromptHistory } from "./chat.ts";
-import { streamChat, streamBus, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, getContext, postConfig, postChatSettings, postQueue, injectQueue, modelLabelFromList, type ModelList, type SessionRow, type ChatEvent, type QueueRow } from "./client.ts";
+import { streamChat, streamBus, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, getContext, postConfig, postChatSettings, postQueue, injectQueue, getQueue, clearQueue, modelLabelFromList, type ModelList, type SessionRow, type ChatEvent, type QueueRow } from "./client.ts";
 import { openPicker, pickerOpen } from "./picker.ts";
 import { CFG, ocDur, ocRand, ORANGE_RAMP } from "./theme.ts";
 import { ocGreeterBlock, ocSessionTip } from "./greeter.ts";
@@ -31,8 +31,9 @@ let chatBarBusy = false;
 const HELP = [
   "**commands:**",
   "- **/cmd <command>** — run a command in your local shell; the output shows here and the agent doesn't see it",
+  "- **/queue** — clear queued messages · Ctrl-Enter sends the oldest into the reply in progress",
   "- **/stats** — prompts and tokens in/out per day as a contribution grid, saved to the data folder's usage.json",
-  "- **chat bar** — input border dims when idle, accent while the agent is busy · below the input: session · think · ✓ last run, plus char count · ≈tok · +N more · 📋 paste flash · empty box shows a rotating hint",
+  "- **chat bar** — input border dims when idle, accent while the agent is busy · below the input: session · think · run status · current time, plus char count · ≈tok · +N more · 📋 paste flash · empty box shows a rotating hint",
   "- **Ctrl-o** — scroll mode · j/k lines · Ctrl-d/Ctrl-u half page · gg/G top/bottom · / find · q/Esc back to typing · mouse wheel works too, Shift-drag still selects\n",
   "- **Tab** — autocomplete below the input (slash commands on `/`, file paths elsewhere) · ↑↓ pick · Enter/Tab apply · Esc dismiss",
 ].join("\n");
@@ -65,8 +66,10 @@ const chatBarState = {
   },
   getBottomSegs: (): ChatBarSeg[] => {
     const segs: ChatBarSeg[] = [];
-    if (lastDone && lastDone.bits) segs.push({ p: 1, t: `${lastDone.isError ? "✗" : "✓"} ${lastDone.bits}` });
-    segs.push({ p: 2, t: thinkSegText() });
+    if (chatBarBusy) segs.push({ p: 0, t: "working", k: "accent" });
+    else if (lastDone && lastDone.bits) segs.push({ p: 0, t: `${lastDone.isError ? "✗" : "✓"} ${lastDone.bits}`, k: lastDone.isError ? "red" : "dim" });
+    segs.push({ p: 2, t: thinkSegText(), k: "dim" });
+    if (CFG.vimStatusClock !== false) segs.push({ p: 0, t: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), k: "dim" });
     let typed = "";
     try { typed = editor.getText(); } catch { typed = ""; }
     if (incognito) segs.push({ p: 3, t: "incognito", k: "session" });
@@ -219,6 +222,21 @@ async function injectNext(): Promise<void> {
   tui.requestRender();
 }
 
+async function queueCommand(arg: string): Promise<void> {
+  if (arg && arg.toLowerCase() !== "clear") {
+    view.showToast("usage: /queue [clear]");
+    return;
+  }
+  try {
+    await clearQueue(sid);
+    setQueue(await getQueue(sid));
+    view.showToast("queue cleared");
+  } catch (e) {
+    view.showToast(`could not clear the queue: ${e}`);
+  }
+  tui.requestRender();
+}
+
 editor.onCtrlEnter = async () => {
   if (!busy) return view.showToast("nothing is running to slip it into");
   void injectNext();
@@ -348,6 +366,8 @@ function applyEffort(level: unknown, opts: { announce?: boolean; persist?: boole
     const settings: Record<string, unknown> = {
       ...(model ? { model } : {}),
       ...effortSettings(effort),
+      show_thinking: view.showThinking,
+      expand_tools: view.expandTools,
     };
     postChatSettings(sid, settings).catch(() => {});
   }
@@ -385,7 +405,12 @@ void loadModelFromServer();
 
 function chatSettingsForSend(): Record<string, unknown> | null {
   if (!effortLoaded) return model ? { model } : null;
-  return { ...(model ? { model } : {}), ...effortSettings(effort) };
+  return {
+    ...(model ? { model } : {}),
+    ...effortSettings(effort),
+    show_thinking: view.showThinking,
+    expand_tools: view.expandTools,
+  };
 }
 
 
@@ -506,6 +531,7 @@ view.addSystem(ocGreeterBlock());
 setTitle("tui · chat");
 view.onTitle = (title) => setTitle(`tui · ${title}`);
 notifyInit();
+if (CFG.vimStatusClock !== false) setInterval(() => tui.requestRender(), 30000).unref?.();
 getConfig().then((c) => { view.status.setAuto(!!c.auto); tui.requestRender(); }).catch(() => {});
 view.toastManager.onChange = () => {
   tui.requestRender();
@@ -730,9 +756,20 @@ function callsOf(m: any): { id: string; name: string; args: Record<string, unkno
   return [];
 }
 
-function replay(title: string, msgs: any[], opts: { quiet?: boolean } = {}) {
+function replay(title: string, msgs: any[], opts: { quiet?: boolean; settings?: Record<string, unknown> } = {}) {
   view.reset();
-  view.setSessModel(modelLabel);
+  if (opts.settings) {
+    if (typeof opts.settings.model === "string") model = opts.settings.model;
+    if (typeof opts.settings.thinking_level === "number") effort = clampEffort(opts.settings.thinking_level);
+    if (typeof opts.settings.show_thinking === "boolean") view.showThinking = opts.settings.show_thinking;
+    if (typeof opts.settings.expand_tools === "boolean") view.expandTools = opts.settings.expand_tools;
+  }
+  if (modelListCache && model) {
+    modelLabel = modelLabelFromList(modelListCache, model);
+  } else {
+    modelLabel = model || "";
+  }
+  view.setSessModel(modelLabel || "default");
   view.setEffort(effortName(effort));
   for (const m of msgs) {
     const text = textOf(m);
@@ -838,7 +875,7 @@ async function followRemote(echo?: ChatEvent): Promise<void> {
   try {
     const s = await loadSession(sid);
     running = s.running !== false;
-    replay("", s.msgs ?? [], { quiet: true });
+    replay("", s.msgs ?? [], { quiet: true, settings: s.settings });
     const users = (s.msgs ?? []).filter((m: any) => m.role === "user");
     const lastUser = users.length ? String(users[users.length - 1].text ?? users[users.length - 1].content ?? "") : "";
     if (said && !lastUser.includes(said)) view.addUser(said);
@@ -885,6 +922,7 @@ function finishRemote(): void {
   lastDone = fin;
   busy = false;
   chatBarBusy = false;
+  view.status.setMode("IDLE");
   syncHotTimer();
   stopRequested = false;
   tui.requestRender();
@@ -1076,6 +1114,7 @@ function runCommand(full: string): void {
       void refreshCtx(sid);
       return;
     case "/stop": case "/cancel": stopActiveRun(); return;
+    case "/queue": void queueCommand(arg); return;
     case "/permissions": case "/auto": void openPermissions(); return;
     case "/plan": {
       const sub = arg.toLowerCase();
@@ -1245,6 +1284,7 @@ editor.onSubmit = async (text: string) => {
   usage.recordMessage(sid);
   recordPrompt();
   view.beginRun();
+  view.status.setMode("BUSY");
   view.setSessModel(modelLabel);
   tui.requestRender();
 
@@ -1313,6 +1353,7 @@ editor.onSubmit = async (text: string) => {
     liveLocal = false;
     busy = false;
     chatBarBusy = false;
+    view.status.setMode(liveRemote ? "BUSY" : "IDLE");
     syncHotTimer();
     stopRequested = false;
     usage.flush();
