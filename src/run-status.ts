@@ -42,7 +42,8 @@ export class RunStatusLine implements Component {
   invalidate() {}
 
   render(width: number): string[] {
-    if (!this.running) return [];
+    const rule = dim((ASCII ? "-" : "─").repeat(width));
+    if (!this.running) return [rule];
 
     const spinner = SPINNER_FRAMES[Math.floor((Date.now() - this.startTime) / 90) % SPINNER_FRAMES.length];
     
@@ -55,7 +56,7 @@ export class RunStatusLine implements Component {
     const line = `${cyan(spinner)} ${this.verb}${ASCII ? "..." : "…"} ${dim(`(${elapsedText}${tokensText} · esc to interrupt)`)}`;
     
     return [
-      dim((ASCII ? "-" : "─").repeat(width)),
+      rule,
       truncateToWidth(line, width),
     ];
   }

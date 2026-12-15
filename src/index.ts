@@ -392,7 +392,7 @@ async function loadModelFromServer(): Promise<void> {
   try {
     const list = await listModels();
     modelListCache = list;
-    const label = modelLabelFromList(list);
+    const label = modelLabelFromList(list, model ?? undefined);
     if (label) {
       modelLabel = label;
       view.setSessModel(modelLabel);
