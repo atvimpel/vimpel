@@ -2,11 +2,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-// daily prompt and token totals, kept in ~/.pcchat/usage.json (or $PCCHAT_DIR/usage.json)
+// daily prompt and token totals, kept in the data folder's usage.json
+// ($VIMPEL_DATA_DIR, else $PCCHAT_DATA, else $PCCHAT_DIR, else ~/.pcchat)
 type Day = { prompts: number; in: number; out: number };
 type StatsFile = { version: 1; days: Record<string, Day> };
 
-const FILE = path.join(process.env.PCCHAT_DIR || path.join(os.homedir(), ".pcchat"), "usage.json");
+const DATA = process.env.VIMPEL_DATA_DIR || process.env.PCCHAT_DATA || process.env.PCCHAT_DIR || path.join(os.homedir(), ".pcchat");
+const FILE = path.join(DATA, "usage.json");
 let data: StatsFile = { version: 1, days: {} };
 
 try {

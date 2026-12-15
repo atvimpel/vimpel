@@ -68,6 +68,12 @@ npm run dev:tui
   - connects to backend via REST + SSE
   - renders chat, composer, permissions, plan, receipts, etc.
 
+### resume and live sync
+
+- on start the TUI asks: pick up the last chat (or any recent one) or start fresh — closing the window by accident costs nothing
+- a reply keeps running on the server when the window goes away; attaching again replays the transcript plus the events of the run so far (tool calls, streaming text), then keeps following it live
+- every open chat holds one subscription to `/api/events/<sid>`; a message sent from another vimpel pointed at the same server (set `OC_URL` on the second computer, bind with `VIMPEL_HOST`) shows up here as it happens, and this TUI follows that reply too
+
 ## requirements
 
 - Python 3.10+
@@ -76,7 +82,7 @@ npm run dev:tui
 
 ## data folder (~/.pcchat)
 
-all persistent data lives in `~/.pcchat/` (or `$PCCHAT_DATA`):
+all persistent data lives in `$VIMPEL_DATA_DIR`, else `$PCCHAT_DATA`, else `~/.pcchat/` (the launcher sets the first one to `~/.local/state/vimpel/`; a pre-rename `~/.pcchat` folder is moved over there once, see `config.py`):
 
 ```
 ~/.pcchat/
@@ -186,9 +192,10 @@ the `models` array in config.json takes priority when present.
 
 ## config (env)
 
-- `VIMPEL_PORT` — override server port (default 8800)
+- `VIMPEL_PORT` — override server port (default 8800; also reads `PCCHAT_PORT`, then `PORT`)
+- `VIMPEL_HOST` — bind address (default 127.0.0.1; set `0.0.0.0` to reach the server from other machines)
+- `VIMPEL_DATA_DIR` — data folder (default `~/.pcchat`; old `PCCHAT_*` names still work)
 - `OC_URL` — override backend URL (default http://127.0.0.1:8800)
-- Data stored in `~/.local/state/vimpel/`
 - Installed to `~/.local/share/vimpel/`
 
 ## screenshots

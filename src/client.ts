@@ -103,6 +103,54 @@ export async function* streamChat(
   if (buf.trim()) yield JSON.parse(buf) as ChatEvent;
 }
 
+export interface BusItem {
+  id: number | null;
+  ev: ChatEvent;
+}
+
+// long-lived subscription to /api/events/<sid> (sse). the server opens with a
+// `snapshot` (transcript + running + queue) or a `hello`, then streams every
+// event for the chat — from this device or any other one — each tagged with a
+// sequence id, so a dropped connection can pick up where it left off.
+// since < 0 asks for a fresh snapshot; since >= 0 resumes after that id.
+export async function* streamBus(
+  sid: string,
+  since: number,
+  signal?: AbortSignal,
+): AsyncGenerator<BusItem> {
+  const res = await fetch(`${BASE}/api/events/${encodeURIComponent(sid)}?since=${since}`, {
+    headers: { Accept: "text/event-stream" },
+    signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`events failed: HTTP ${res.status}`);
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+
+    let cut: number;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const frame = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      let id: number | null = null;
+      let data = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith(":")) continue; // ping
+        if (line.startsWith("id:")) {
+          const n = Number(line.slice(3).trim());
+          id = Number.isFinite(n) ? n : null;
+        } else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      try { yield { id, ev: JSON.parse(data) as ChatEvent }; } catch {}
+    }
+  }
+}
+
 export const listModels = () => getJson<ModelList>("/api/models");
 
 export const listSessions = () => getJson<SessionRow[]>("/api/sessions");
@@ -120,12 +168,29 @@ export interface ServerConfig {
 }
 
 export const getConfig = () => getJson<ServerConfig>("/api/config");
+export const getContext = (sid: string) =>
+  getJson<{ tokens?: number; window?: number }>(`/api/context/${encodeURIComponent(sid)}`);
 
 export const postConfig = (patch: { thinking_level?: number; auto?: boolean }) =>
   postJson<unknown>("/api/config", patch);
 
 export const postChatSettings = (sid: string, settings: Record<string, unknown>) =>
   postJson<unknown>("/api/chat-settings", { sid, settings });
+
+// ---- message queue: a message sent while a reply is going waits its turn ----
+export interface QueueRow {
+  id: string;
+  text: string;
+  files?: number;
+  inject?: boolean;
+}
+
+export const postQueue = (sid: string, text: string) =>
+  postJson<{ id?: string; position?: number; queue: QueueRow[] }>("/api/queue", { sid, text });
+
+// ctrl+enter: the model reads this one at its next step, inside the running reply
+export const injectQueue = (sid: string, id: string) =>
+  postJson<{ ok?: boolean; id?: string; queue: QueueRow[] }>("/api/queue/inject", { sid, id });
 
 // ---- stop: tell the server to end the reply, then wait until it has ----
 export const postStop = (sid: string) =>

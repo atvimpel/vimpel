@@ -1,6 +1,6 @@
 """Paths, environment and small persistent stores.
 
-Layout on disk (PCCHAT_DATA, default ~/.pcchat):
+Layout on disk (VIMPEL_DATA_DIR, else PCCHAT_DATA, else ~/.pcchat):
 
     workspaces/<session_id>/     one folder per chat — the workspace
         session.json              transcript, notebook, chat metadata
@@ -17,7 +17,7 @@ The pre-workspace layout (sessions/, artifacts/, attachments/, library/)
 is still read once at startup so old installs migrate instead of losing
 history — see core/workspace.py.
 """
-import json, os, re, time
+import json, os, re, shutil, time
 
 # ---- project paths ---------------------------------------------------------
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,7 +44,60 @@ ENV_OK = load_env(PROJECT_ROOT + "/.env")
 E = lambda k, d="": os.environ.get(k, d)
 
 # ---- data root -------------------------------------------------------------
-DATA = os.path.expanduser(E("PCCHAT_DATA", "~/.pcchat"))
+def _has_chats(d):
+    ws = os.path.join(d, "workspaces")
+    return os.path.isdir(ws) and any(not e.startswith("_") for e in os.listdir(ws))
+
+
+def _fresh(d):
+    """true when d holds no real data yet: at most empty folders and server.log"""
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        if name == "server.log" or name.startswith("."):
+            continue
+        if not os.path.isdir(p) or os.listdir(p):
+            return False
+    return True
+
+
+def _migrate_data(src, dst):
+    """carry a pre-rename (~/.pcchat) data folder over to the new place, never overwriting"""
+    for name in os.listdir(src):
+        s, d = os.path.join(src, name), os.path.join(dst, name)
+        if os.path.isdir(s):
+            os.makedirs(d, exist_ok=True)
+            for inner in os.listdir(s):
+                if not os.path.exists(os.path.join(d, inner)):
+                    shutil.move(os.path.join(s, inner), os.path.join(d, inner))
+        elif not os.path.exists(d):
+            shutil.move(s, d)
+    try:
+        with open(os.path.join(src, "MOVED.txt"), "w") as f:
+            f.write("vimpel moved this data folder to %s\n" % dst)
+    except OSError:
+        pass
+
+
+def _data_root():
+    """VIMPEL_DATA_DIR wins; PCCHAT_DATA is the pre-rename name of the same setting"""
+    new = E("VIMPEL_DATA_DIR") or E("VIMPEL_DATA")
+    old = os.path.expanduser(E("PCCHAT_DATA", "~/.pcchat"))
+    if not new:
+        return old
+    new = os.path.expanduser(new)
+    if new == old:
+        return new
+    try:
+        os.makedirs(new, exist_ok=True)
+        # installs from before the rename keep their chats in ~/.pcchat: carry them over once
+        if _fresh(new) and _has_chats(old):
+            _migrate_data(old, new)
+    except OSError:
+        return old
+    return new if _has_chats(new) or not _has_chats(old) else old
+
+
+DATA = _data_root()
 
 SD = DATA + "/sessions"
 AD = DATA + "/artifacts"

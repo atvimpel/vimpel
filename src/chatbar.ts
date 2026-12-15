@@ -141,6 +141,41 @@ export function attachmentChips(names: string[], width: number): string[] {
   return [accent(line) + dimFn(hint)];
 }
 
+// ---- queued messages (shown above the composer while a reply is going) ----
+export interface QueuedLine {
+  id: string;
+  text: string;
+  inject?: boolean;
+}
+
+// the messages waiting their turn while a reply is running: the first one carries
+// the hint that ctrl+enter slips it into the reply that is going right now
+export class QueueBar implements Component {
+  items: QueuedLine[] = [];
+
+  render(width: number): string[] {
+    const items = this.items;
+    if (!items.length) return [];
+    const accent = accentInk(), dimm = dimInk();
+    const out: string[] = [];
+    const max = Math.max(20, Number(width) || 80);
+
+    for (let i = 0; i < Math.min(items.length, 3); i++) {
+      const it = items[i];
+      const one = String(it.text || "").replace(/\s+/g, " ").trim();
+      const head = i === 0 ? accent("  ⏎ queued ") : dimm("    queued ");
+      if (i > 0) { out.push(clipAnsi(head + one, max)); continue; }
+      const hint = dimm(it.inject ? "going into the reply…" : "ctrl+↵ puts it in now");
+      const room = max - visLen(hint) - 2;
+      out.push(joinLeftRight(clipAnsi(head + one, Math.max(12, room)), hint, max));
+    }
+    if (items.length > 3) out.push(dimm(`    +${items.length - 3} more queued`));
+    return out;
+  }
+
+  invalidate() {}
+}
+
 // ---- session ids (patch ocShortIds) ----
 export function chatBarShortIds(t: unknown): unknown {
   return typeof t === "string"

@@ -472,8 +472,35 @@ def est_tokens(system, msgs):
     return int(n / 3.6) + 4 * len(msgs)
 
 
+def _ctx_window_for_chat(c, s):
+    """the context window the chat's model is really running with: the model's own
+    ctx first, then the chat settings, then the global default. the percentage in
+    the bar has to be measured against this one, not just the env default."""
+    cs = (s.get("settings") or {}) if isinstance(s, dict) else {}
+    spec = cs.get("model")
+    bcfg = None
+    if isinstance(spec, str) and spec.strip():
+        try:
+            bcfg = P.resolve_spec(spec, c)
+        except Exception:
+            bcfg = None
+    else:
+        # no model explicitly set in this chat: use the default route the agent would pick
+        try:
+            _r = default_route(c)
+            bcfg = _r[1] if _r else None
+        except Exception:
+            bcfg = None
+    try:
+        w = _tier_ctx_for_chat(c, s, bcfg=bcfg)
+    except Exception:
+        w = 0
+    return int(w or c.get("ctx") or 0)
+
+
 def ctx_info(c, s, system=None):
-    return {"tokens": est_tokens(system if system is not None else build_system(c, s), s.get("msgs", [])), "window": c["ctx"]}
+    return {"tokens": est_tokens(system if system is not None else build_system(c, s), s.get("msgs", [])),
+            "window": _ctx_window_for_chat(c, s)}
 
 
 def link_citations(txt, sources):
@@ -870,7 +897,36 @@ def enqueue(sid, payload):
 
 def queue_view(sid):
     return [{"id": it["id"], "text": str(it["payload"].get("text") or ""),
-             "files": len(it["payload"].get("files") or [])} for it in list(QUEUE.get(str(sid), []))]
+             "files": len(it["payload"].get("files") or []),
+             "inject": bool(it.get("inject"))} for it in list(QUEUE.get(str(sid), []))]
+
+def take_injects(sid):
+    """messages the user pushed into a reply that is still going (ctrl+enter):
+    they join the turn in progress instead of waiting for the next one"""
+    sid = str(sid)
+    with sess_lock(sid):
+        q = QUEUE.get(sid) or []
+        out = [it for it in q if it.get("inject")]
+        if out:
+            QUEUE[sid] = [it for it in q if not it.get("inject")]
+            bus_push(sid, {"t": "queue", "queue": queue_view(sid)})
+        return out
+
+def inject_queued(sid, qid=""):
+    """flag a queued message to be read by the model at its next step"""
+    sid = str(sid)
+    with sess_lock(sid):
+        q = QUEUE.get(sid) or []
+        hit = next((x for x in q if x["id"] == str(qid)), None) if qid else (q[0] if q else None)
+        if not hit:
+            return None
+        hit["inject"] = True
+        bus_push(sid, {"t": "queue", "queue": queue_view(sid)})
+        running = is_running(sid)
+        if not running:  # nothing to slip into: it just goes next
+            QUEUE[sid] = [hit] + [x for x in q if x is not hit]
+            bus_push(sid, {"t": "queue", "queue": queue_view(sid)})
+        return hit
 
 def sess_lock(sid):
     with SESS_LOCKS_GUARD:
@@ -1120,6 +1176,16 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
         interrupt_resumes = 0
         promise_retries = 0
         for step in range(max_steps):
+            # ctrl+enter: a queued message the user pulled into this reply. the model
+            # reads it as the user's next words, right before its next step.
+            for _inj in take_injects(sid):
+                _itxt = str((_inj.get("payload") or {}).get("text") or "").strip()
+                if not _itxt:
+                    continue
+                _imsg = {"ts": C.ms(), "role": "user", "content": _itxt, "text": _itxt,
+                         "files": [], "attachments": [], "injected": True}
+                s["msgs"].append(_imsg)
+                sf({"t": "inject", "msg": _imsg})
             _tool_n_before = len(s["msgs"])
             s["msgs"][:] = repair_history(s["msgs"])
             try:
@@ -2010,11 +2076,18 @@ class H(BaseHTTPRequestHandler):
                     queue = queue_view(sid)
                     msgs = (W.load_session(sid) or {}).get("msgs", []) if since < 0 else None
                 if since < 0:
-                    cursor = turn_from - 1 if running else head_seq
-                    if running and msgs:
-                        cut = max((i for i, m in enumerate(msgs) if m.get("role") == "user" and not m.get("internal")), default=-1)
-                        msgs = msgs
-                    put({"t": "snapshot", "running": running, "msgs": msgs, "queue": queue})
+                    # a client that attaches fresh gets the whole picture at once: the saved
+                    # transcript plus the events of a run that's still going, so a window
+                    # closed mid-reply comes back exactly where it was
+                    live = []
+                    if running:
+                        with LIVE_LOCK:
+                            L = LIVE.get(str(sid))
+                            live = list(L["events"]) if L else []
+                            with BUS_COND:
+                                head_seq = BUS.setdefault(sid, {"seq": 0, "buf": [], "turn": 1})["seq"]
+                    cursor = head_seq
+                    put({"t": "snapshot", "running": running, "msgs": msgs, "queue": queue, "live": live})
                 else:
                     cursor = since
                     put({"t": "hello", "running": running, "queue": queue})
@@ -2666,6 +2739,13 @@ class H(BaseHTTPRequestHandler):
             item, pos = enqueue(sid, dict(b))
             kick_queue(sid)
             return self.js({"id": item["id"], "position": pos, "queue": queue_view(sid)})
+        if path == "/api/queue/inject":
+            sid = os.path.basename(str(b.get("sid") or ""))
+            hit = inject_queued(sid, str(b.get("id") or ""))
+            if not hit:
+                return self.js({"error": "not queued"}, 404)
+            kick_queue(sid)
+            return self.js({"ok": True, "id": hit["id"], "queue": queue_view(sid)})
         if path == "/api/queue/move":
             sid = os.path.basename(str(b.get("sid") or ""))
             with sess_lock(sid):
@@ -2925,8 +3005,8 @@ def selftest():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default=C.E("PCCHAT_HOST", "127.0.0.1"))
-    ap.add_argument("--port", type=int, default=int(C.E("PCCHAT_PORT", "8800")))
+    ap.add_argument("--host", default=C.E("VIMPEL_HOST") or C.E("PCCHAT_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(C.E("VIMPEL_PORT") or C.E("PCCHAT_PORT") or C.E("PORT") or "8800"))
     ap.add_argument("--selftest", action="store_true", help="run internal parser checks and exit")
     args = ap.parse_args()
 

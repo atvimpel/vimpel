@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execSync, type ExecSyncOptionsWithStringEncoding } from "node:child_process";
 import * as path from "node:path";
 import { CFG, darkPalette, terminalInk } from "./theme.ts";
 
@@ -26,7 +26,7 @@ export function ocSessionTip(): string {
 
 function gitState(): string {
   try {
-    const opts = { cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"] as const, encoding: "utf8" as const };
+    const opts: ExecSyncOptionsWithStringEncoding = { cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" as const };
     const branch = execSync("git rev-parse --abbrev-ref HEAD", opts).trim();
     if (!branch) return "";
     const dirty = execSync("git status --porcelain", opts).trim().length > 0;

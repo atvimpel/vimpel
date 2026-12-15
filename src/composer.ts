@@ -29,6 +29,10 @@ const SS3_TO_CSI: Record<string, string> = {
 // event 3 is a key release, which we ignore so a press isn't handled twice
 const KITTY_NAV = /^\x1b\[(?:1;(\d+)(?::(\d+))?)?([ABCDHF])$/;
 
+// ctrl+enter, sent as CSI 13;5u (kitty) or CSI 27;5;13~ (modifyOtherKeys). the
+// modifier branches below would fold it into a plain \r, so it gets its own token.
+export const CTRL_ENTER = "\x00\r";
+
 export function normalizeKey(data: string): string {
   const k = KITTY_NAV.exec(data);
   if (k) {
@@ -36,6 +40,14 @@ export function normalizeKey(data: string): string {
     return "\x1b[" + k[3];
   }
   if (SS3_TO_CSI[data]) return SS3_TO_CSI[data];
+  const mo = /^\x1b\[(\d+);(\d+);(\d+)~$/.exec(data);   // modifyOtherKeys: 27;<mods>;<code>~
+  if (mo) {
+    const mods = (Number(mo[2]) - 1) & ~(64 | 128);
+    const code = Number(mo[3]);
+    if (code === 13 && (mods & 4)) return CTRL_ENTER;
+    if (code === 13 && (mods & 1)) return "\n";
+    return data;
+  }
   const m = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/.exec(data);
   if (!m) return data;
   if (m[3] === "3") return "";
@@ -50,6 +62,7 @@ export function normalizeKey(data: string): string {
     return data;
   }
   // shift+enter: kitty sends it as CSI 13;2u, which was being swallowed; treat it as a newline
+  if (code === 13 && (mods & 4)) return CTRL_ENTER;
   if (code === 13 && (mods & 1) && !(mods & 4)) return "\n";
   if (code === 127 && (mods & 4)) return "\x17";
   if (mods & 4) return String.fromCharCode(code & 31);
@@ -109,6 +122,8 @@ const dim = (s: string) => `${MUTED}${s}\x1b[39m`;
 export class Composer implements Component, Focusable {
   focused = false;
   onSubmit?: (text: string) => void | Promise<void>;
+  // ctrl+enter: pull the first queued message into the reply that is running
+  onCtrlEnter?: () => void | Promise<void>;
 
   private text = "";
   private cursor = 0;
@@ -262,6 +277,10 @@ export class Composer implements Component, Focusable {
       if (data === "\x1b") { this.dismissedFor = this.text; return; }
     }
 
+    if (data === CTRL_ENTER) {
+      void this.onCtrlEnter?.();
+      return;
+    }
     if (data === "\r") {
       void this.onSubmit?.(this.text);
       return;

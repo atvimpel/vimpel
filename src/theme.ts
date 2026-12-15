@@ -2,10 +2,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-// ~/.pcchat/config.json (or $PCCHAT_DIR/config.json): { "username": "...", "version": "..." }
+// config.json in the data folder ($VIMPEL_DATA_DIR, else $PCCHAT_DATA, else $PCCHAT_DIR, else ~/.pcchat): { "username": "...", "version": "..." }
 function loadPcchatConfig(): { username?: string; version?: string } {
   try {
-    const dir = process.env.PCCHAT_DIR || path.join(os.homedir(), ".pcchat");
+    const dir = process.env.VIMPEL_DATA_DIR || process.env.PCCHAT_DATA || process.env.PCCHAT_DIR || path.join(os.homedir(), ".pcchat");
     const parsed = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch { return {}; }

@@ -235,23 +235,41 @@ export class StatusBar implements Component {
   thinkVerb = "Thinking";
   autoMode = false;
   setAuto(on: boolean) { this.autoMode = !!on; }
+  // live token counters during a run
+  private costUsd = 0;
+  private lastUsageEv: { in?: number; out?: number } = {};
 
   setMode(m: StatusMode) { this.mode = m; }
   setModel(label: string) { this.modelLabel = label || "default"; }
   setEffort(label: string) { this.effortLabel = label || "Off"; }
-  setSessCost(n: number | null) { if (n != null) this.sessCost = n; }
+  setSessCost(n: number | null) { if (n != null) { this.sessCost = n; this.costUsd = n; } }
   setLiveTool(name: string, seed: number, t0: number) { this.liveTool = { name, seed, t0 }; }
   clearLiveTool() { this.liveTool = null; this.thinkVerb = nextThinkVerb(this.thinkVerb); }
 
   setCtx(tokens: number, window: number, session: string | null, runKey: unknown) {
     if (Number.isFinite(tokens)) this.ctxTokens = tokens;
     if (Number.isFinite(window) && window > 0) this.ctxWindow = window;
-    if (Number.isFinite(tokens) && tokens > 0) this.ctxHist.sample(tokens, window || 0, session, runKey);
+    if (session != null) this.ctxSession = session;
+    if (Number.isFinite(tokens) && tokens > 0) this.ctxHist.sample(tokens, window || this.ctxWindow, this.ctxSession, runKey);
   }
-  setUsage(out?: number, input?: number) {
-    if (Number.isFinite(out)) this.outTokens = out ?? this.outTokens;
-    if (Number.isFinite(input)) this.inTokens = input ?? this.inTokens;
+  private ctxSession: string | null = null;
+  setUsage(outTokens?: number, inTokens?: number) {
+    if (outTokens != null) this.outTokens = outTokens;
+    if (inTokens != null) this.inTokens = inTokens;
+    this.lastUsageEv = { in: this.inTokens, out: this.outTokens };
   }
+
+  // tokens spent across the whole run so far (usage events are per step) + the reply being written
+  runIn = 0;
+  runOut = 0;
+  runDraft = 0;
+  addUsage(out?: number, input?: number) {
+    if (Number.isFinite(out)) this.runOut += out ?? 0;
+    if (Number.isFinite(input)) this.runIn += input ?? 0;
+  }
+  setDraft(chars: number) { this.runDraft = Math.max(0, Math.round((chars || 0) / 4)); }
+  resetRunTokens() { this.runIn = 0; this.runOut = 0; this.runDraft = 0; }
+
   update(ev: ChatEvent) {
     this.phase = ev.phase ?? this.phase;
     this.detail = ev.detail ?? this.detail;
@@ -269,13 +287,30 @@ export class StatusBar implements Component {
     this.outTokens = 0; this.inTokens = 0;
     this.liveTool = null;
   }
-  ctxPct(): number { return this.ctxHist.pct(); }
+  // always measured against the window we currently know about, so changing the
+  // window (other model, other settings) moves the percentage right away
+  ctxPct(): number {
+    if (this.ctxWindow > 0 && this.ctxTokens > 0) return Math.round((this.ctxTokens / this.ctxWindow) * 1000) / 10;
+    return this.ctxHist.pct();
+  }
+
+  private tokenText(): string {
+    const out = this.runOut + (this.mode === "BUSY" ? this.runDraft : 0);
+    if (!this.runIn && !out) return "";
+    return dim("↑") + ocTokFmt(this.runIn) + dim(" ") + dim("↓") + ocTokFmt(out);
+  }
+
+  private costText(): string {
+    return this.costUsd > 0 ? dim("$") + this.costUsd.toFixed(4) : "";
+  }
 
   busyText(): string {
     const frames = ocLoaderFrames();
     const frame = frames[Math.floor(Date.now() / 90) % frames.length] || "";
     const verb = this.liveTool ? toolVerb(this.liveTool.name) : this.thinkVerb;
-    return cyan(`${frame} ${verb}…`);
+    const base = `${frame} ${verb}…`;
+    const tok = this.tokenText();
+    return tok ? cyan(base) + "  " + tok : cyan(base);
   }
 
   render(width: number): string[] {
@@ -387,6 +422,10 @@ export class ToolCard implements Component {
   state: "running" | "ok" | "denied" | "failed" = "running";
   out = "";
   private view: ChatView;
+  // a card's lines only change when its state, timing or expanded-ness does, so
+  // the wrapped/flickered result is kept and every frame just hands it back
+  private cacheKey = "";
+  private cacheLines: string[] = [];
   constructor(view: ChatView, name: string, target: string, args: Record<string, unknown> = {}) {
     this.view = view; this.name = name; this.target = target; this.args = args;
     this.seed = ocRand(997);
@@ -396,8 +435,17 @@ export class ToolCard implements Component {
     this.secs = Math.round((Date.now() - this.startedAt) / 100) / 10;
     this.out = out ?? "";
     this.state = denied ? "denied" : /^\s*error/i.test(this.out) ? "failed" : "ok";
+    this.cacheKey = "";
   }
   render(width: number, compact = false, indent = "  "): string[] {
+    const key = `${width}|${compact ? 1 : 0}|${indent}|${this.state}|${this.secs}|${this.out.length}|${this.view.expandTools ? 1 : 0}`;
+    if (key === this.cacheKey) return this.cacheLines;
+    const lines = this.buildLines(width, compact, indent);
+    this.cacheKey = key;
+    this.cacheLines = lines;
+    return lines;
+  }
+  private buildLines(width: number, compact: boolean, indent: string): string[] {
     const bullet = this.state === "failed" || this.state === "denied" ? red("✗") : this.state === "running" ? dim("·") : dim("✓");
     const left = `${indent}${bullet} ${bold(ocToolDisplayName(this.name))}${this.target ? " " + this.target : ""}`;
     const timeText = this.state === "running" ? "" : (this.secs < 1 ? "<1s" : `${this.secs}s`);
@@ -457,18 +505,23 @@ export class ToolCard implements Component {
     }
     return lines;
   }
-  invalidate() {}
+  invalidate() { this.cacheKey = ""; }
 }
 
 // ---- tool group ----
 export class ToolGroup implements Component {
   cards: ToolCard[] = [];
   private view: ChatView;
+  private cacheKey = "";
+  private cacheLines: string[] = [];
   constructor(view: ChatView) { this.view = view; }
-  add(card: ToolCard) { this.cards.push(card); }
+  add(card: ToolCard) { this.cards.push(card); this.cacheKey = ""; }
   render(width: number): string[] {
     const cards = this.cards;
     if (cards.length <= 1) return cards.flatMap((c) => c.render(width));
+    const key = `${width}|${this.view.expandTools ? 1 : 0}|${cards.length}|` +
+      cards.map((c) => c.state + ":" + c.secs + ":" + c.out.length).join(",");
+    if (key === this.cacheKey) return this.cacheLines;
     const expanded = this.view.expandTools;
     const running = cards.some((c) => c.state === "running");
     const bad = cards.filter((c) => c.state === "failed" || c.state === "denied").length;
@@ -481,15 +534,80 @@ export class ToolGroup implements Component {
     const failedText = bad ? ` ${red(`· ${bad} failed`)}` : "";
     const bar = bad ? red("▌") : dim("▌");
     const lines = [truncateToWidth(`  ${bar} ${bold(names)}${failedText}${timing}${hint}`, width)];
-    if (!expanded) return lines;
+    if (!expanded) { this.cacheKey = key; this.cacheLines = lines; return lines; }
     for (const c of cards) lines.push(...c.render(width, false, "    "));
+    this.cacheKey = key; this.cacheLines = lines;
     return lines;
   }
-  invalidate() {}
+  invalidate() { this.cacheKey = ""; }
 }
 
 // ---- chat log ----
 type Role = "user" | "assistant" | "system" | "tool";
+
+// where the still-growing reply can be cut into "finished" and "being written"
+function stableCut(text: string): number {
+  let cut = text.lastIndexOf("\n\n") + 2;
+  if (cut < 2) return 0;
+  let n = 0, last = -1;
+  const re = /^```/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) { n++; last = m.index; }
+  if (n % 2 === 1) cut = Math.min(cut, last);
+  return cut;
+}
+
+// a reply while it is still streaming in: finished paragraphs go through the
+// markdown renderer once and are cached, the paragraph being written is just
+// wrapped as plain text. keeps a long reply linear instead of re-parsing the
+// whole thing on every delta.
+class StreamingReply implements Component {
+  private md: Markdown | null = null;
+  private mdText = "";
+  private tailText = "";
+  private tailLines: { width: number; text: string; lines: string[] } | null = null;
+
+  setText(text: string, complete = false) {
+    if (complete) {
+      if (text !== this.mdText) {
+        this.mdText = text;
+        if (!this.md) this.md = new Markdown(text, 0, 0, markdownTheme);
+        else this.md.setText(text);
+      }
+      this.tailText = "";
+      this.tailLines = null;
+      return;
+    }
+    const cut = stableCut(text);
+    const stable = text.slice(0, cut);
+    if (stable !== this.mdText) {
+      this.mdText = stable;
+      if (stable.trim()) {
+        if (!this.md) this.md = new Markdown(stable, 0, 0, markdownTheme);
+        else this.md.setText(stable);
+      }
+    }
+    const tail = text.slice(cut);
+    if (tail !== this.tailText) { this.tailText = tail; this.tailLines = null; }
+  }
+
+  render(width: number): string[] {
+    const out: string[] = [];
+    if (this.md && this.mdText.trim()) out.push(...this.md.render(width));
+    const tail = this.tailText.replace(/^\n+/, "");
+    if (tail.trim()) {
+      if (!this.tailLines || this.tailLines.width !== width || this.tailLines.text !== tail) {
+        this.tailLines = { width, text: tail, lines: new Text(tail, 0, 0).render(width) };
+      }
+      if (out.length) out.push("");
+      out.push(...this.tailLines.lines);
+    }
+    return out;
+  }
+
+  invalidate() { this.md?.invalidate(); this.tailLines = null; }
+}
+
 
 export class ChatView extends Container {
   showThinking = false;
@@ -506,7 +624,7 @@ export class ChatView extends Container {
   totalTokens: number | null = null;
   run: RunRecord | null = null;
   lastFinish: { ms: number; bits: string; isError: boolean } | null = null;
-  private md: Markdown | null = null;
+  private md: StreamingReply | null = null;
   private mdText = "";
   private reasoningAll: { box: ThinkingBlock; text: string }[] = [];
   private curReasoning: { box: ThinkingBlock; text: string } | null = null;
@@ -537,6 +655,7 @@ export class ChatView extends Container {
     this.finalModel = null; this.finalMsgCost = null; this.finalUsage = null;
     this.lastFinish = null;
     this.status.thinkVerb = thinkVerb();
+    this.status.resetRunTokens();
     this.status.setMode("BUSY");
   }
 
@@ -637,12 +756,14 @@ export class ChatView extends Container {
     if (!this.md) {
       this.ensureGap("assistant");
       this.openGroup = null;
-      this.md = new Markdown(replyText(this.mdText), 0, 0, markdownTheme);
+      this.md = new StreamingReply();
+      this.md.setText(replyText(this.mdText));
       this.addChild(this.md);
     }
     return this.md;
   }
   private noteCodeBlock(text: string) {
+    if (!text.includes("```")) return;
     const found = lastCodeBlockIn(text);
     if (found) this.lastCodeBlock = found;
   }
@@ -650,6 +771,12 @@ export class ChatView extends Container {
   apply(ev: ChatEvent) {
     switch (ev.t) {
       case "echo": break;
+      case "inject": {
+        // a queued message that was pulled into the reply in progress with ctrl+enter
+        const said = String((ev.msg && (ev.msg.text || ev.msg.content)) || "").trim();
+        if (said) this.addUser(said);
+        break;
+      }
       case "status": this.status.update(ev); break;
       case "ctx": {
         const tokens = typeof ev.tokens === "number" ? ev.tokens : (typeof ev.ctxTokens === "number" ? ev.ctxTokens : 0);
@@ -681,11 +808,13 @@ export class ChatView extends Container {
         if (this.run) this.run.replySeen = true;
         this.ensureMarkdown().setText(replyText(this.mdText));
         this.noteCodeBlock(this.mdText);
+        this.status.setDraft(this.mdText.length);
         break;
       case "usage": {
         const out = typeof ev.out === "number" ? ev.out : (typeof ev.output === "number" ? ev.output : undefined);
         const input = typeof ev.in === "number" ? ev.in : (typeof ev.input === "number" ? ev.input : (typeof ev.inputTokens === "number" ? ev.inputTokens : undefined));
         this.status.setUsage(out, input);
+        this.status.addUsage(out, input);
         if (typeof ev.est === "number" && !this.status.outTokens) this.status.setUsage(ev.est, undefined);
         const costInfo = ev.cost != null || ev.costUsd != null || ev.estimatedCostUsd != null || ev.totalCostUsd != null || ev.usage ? (ev.usage && typeof ev.usage === "object" ? { ...ev.usage, model: ev.model || this.sessModel } : { ...ev, model: ev.model || this.sessModel }) : null;
         if (costInfo) {
@@ -702,6 +831,7 @@ export class ChatView extends Container {
       }
       case "calls": {
         this.md = null; this.mdText = "";
+        this.status.setDraft(0);
         for (const c of (ev.calls ?? []) as { id: string; name: string; args: Record<string, unknown> }[]) {
           const args = c.args ?? {};
           this.pendingArgs.set(c.id, args);
@@ -750,9 +880,10 @@ export class ChatView extends Container {
           this.mdText = ev.content;
           this.lastReply = ev.content;
           if (this.run) this.run.replySeen = true;
-          this.ensureMarkdown().setText(replyText(this.mdText));
+          this.ensureMarkdown().setText(replyText(this.mdText), true);
           this.transcript.push({ role: "assistant", text: ev.content });
           this.noteCodeBlock(ev.content);
+          this.status.setDraft(0);
         }
         if (ev.model && typeof ev.model === "string") this.finalModel = ev.model;
         if (ev.usage && typeof ev.usage === "object") {

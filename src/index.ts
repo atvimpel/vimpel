@@ -7,12 +7,12 @@ import {
   type SelectItem,
 } from "@earendil-works/pi-tui";
 import { ChatView, parseGitStatus, pushPromptHistory } from "./chat.ts";
-import { streamChat, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, postConfig, postChatSettings, modelLabelFromList, type ModelList } from "./client.ts";
+import { streamChat, streamBus, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, getContext, postConfig, postChatSettings, postQueue, injectQueue, modelLabelFromList, type ModelList, type SessionRow, type ChatEvent, type QueueRow } from "./client.ts";
 import { openPicker, pickerOpen } from "./picker.ts";
 import { CFG, ocDur, ocRand, ORANGE_RAMP } from "./theme.ts";
 import { ocGreeterBlock, ocSessionTip } from "./greeter.ts";
 import { clampEffort, effortName, effortSettings, effortPickerItems, parseEffort, effortSummary, type EffortLevel } from "./effort.ts";
-import { ChatBarChips, chatBarBorderColor, chatBarShortIds, type ChatBarSeg } from "./chatbar.ts";
+import { ChatBarChips, QueueBar, chatBarBorderColor, chatBarShortIds, type ChatBarSeg } from "./chatbar.ts";
 import { Composer, normalizeKey } from "./composer.ts";
 import { suggestFor } from "./suggest.ts";
 import { EffortSlider } from "./slider.ts";
@@ -31,7 +31,7 @@ let chatBarBusy = false;
 const HELP = [
   "**commands:**",
   "- **/cmd <command>** — run a command in your local shell; the output shows here and the agent doesn't see it",
-  "- **/stats** — prompts and tokens in/out per day as a contribution grid, saved to ~/.pcchat/usage.json",
+  "- **/stats** — prompts and tokens in/out per day as a contribution grid, saved to the data folder's usage.json",
   "- **chat bar** — input border dims when idle, accent while the agent is busy · below the input: session · think · ✓ last run, plus char count · ≈tok · +N more · 📋 paste flash · empty box shows a rotating hint",
   "- **Ctrl-o** — scroll mode · j/k lines · Ctrl-d/Ctrl-u half page · gg/G top/bottom · / find · q/Esc back to typing · mouse wheel works too, Shift-drag still selects\n",
   "- **Tab** — autocomplete below the input (slash commands on `/`, file paths elsewhere) · ↑↓ pick · Enter/Tab apply · Esc dismiss",
@@ -150,7 +150,7 @@ const ocScrollableChat = new OcScrollableChat();
 // the chat gets whatever rows the components below it don't use, measured each frame,
 // so a growing composer, plan bar or picker shrinks the chat instead of covering it
 function ocBottomComponents(): Component[] {
-  return [view.toastBar, composerGap, planBar, editor, chatBarChipsStrip];
+  return [view.toastBar, composerGap, planBar, queueBar, editor, chatBarChipsStrip];
 }
 function ocAvailableRows(width: number): number {
   const rows = process.stdout.rows || (terminal as unknown as { height?: number }).height || 24;
@@ -185,6 +185,44 @@ let sid: string = newSid();
 
 const planBar = new PlanBar();
 let planEditing = false;
+
+// ---- message queue: enter while a reply is going parks the message, ctrl+enter pulls it in ----
+const queueBar = new QueueBar();
+let queueItems: QueueRow[] = [];
+function setQueue(rows?: QueueRow[] | null): void {
+  queueItems = Array.isArray(rows) ? rows : [];
+  queueBar.items = queueItems;
+}
+
+async function queuePrompt(text: string): Promise<void> {
+  try {
+    const r = await postQueue(sid, /(^|\s)@\S/.test(text) ? `[working directory: ${process.cwd()}]\n\n${text}` : text);
+    setQueue(r.queue);
+    view.showToast("queued · ctrl+↵ puts it into the reply in progress");
+  } catch (e) { view.showToast(`could not queue it: ${e}`); }
+  tui.requestRender();
+}
+
+function echoTextOf(ev: ChatEvent): string {
+  const t = String((ev.msg && (ev.msg.text ?? ev.msg.content)) ?? "");
+  return t.replace(/^\[working directory: [^\]\n]+\]\n\n/, "").trim();
+}
+
+async function injectNext(): Promise<void> {
+  const next = queueItems.find((q) => !q.inject);
+  if (!next) return view.showToast(queueItems.length ? "already on its way into the reply" : "nothing queued to send in");
+  try {
+    const r = await injectQueue(sid, next.id);
+    setQueue(r.queue);
+    view.showToast("sent in — the model reads it at its next step");
+  } catch (e) { view.showToast(`could not send it in: ${e}`); }
+  tui.requestRender();
+}
+
+editor.onCtrlEnter = async () => {
+  if (!busy) return view.showToast("nothing is running to slip it into");
+  void injectNext();
+};
 
 
 
@@ -455,6 +493,7 @@ tui.addChild(ocScrollableChat);
 tui.addChild(view.toastBar);
 tui.addChild(composerGap);
 tui.addChild(planBar);
+tui.addChild(queueBar);
 tui.addChild(editor);
 tui.addChild(chatBarChipsStrip);
 tui.setFocus(editor);
@@ -691,7 +730,7 @@ function callsOf(m: any): { id: string; name: string; args: Record<string, unkno
   return [];
 }
 
-function replay(title: string, msgs: any[]) {
+function replay(title: string, msgs: any[], opts: { quiet?: boolean } = {}) {
   view.reset();
   view.setSessModel(modelLabel);
   view.setEffort(effortName(effort));
@@ -711,7 +750,192 @@ function replay(title: string, msgs: any[]) {
       });
     } else if (m.role === "system") { if (text.trim()) view.addSystem(text); }
   }
-  view.showToast(`resumed: ${title || "untitled"}`);
+  if (!opts.quiet) view.showToast(`resumed: ${title || "untitled"}`);
+}
+
+// ---- live sync -------------------------------------------------------------
+// one event-stream subscription per open chat: a reply that keeps going after
+// the window is closed, or a message sent from another device, shows up here.
+let liveCtl: AbortController | null = null;
+let liveSid = "";
+let liveSince = -1;
+let liveLocal = false;      // this client's own POST is streaming into the view
+let liveRemote = false;     // following a run that was started somewhere else
+let liveReplay = false;     // holding bus events while the transcript is refetched
+let liveLabel = "";         // announced once the snapshot for it lands
+const liveHeld: ChatEvent[] = [];
+
+function attachLive(id: string): void {
+  liveCtl?.abort();
+  liveSid = id;
+  liveSince = -1;
+  liveRemote = false;
+  liveReplay = false;
+  liveHeld.length = 0;
+  const ctl = new AbortController();
+  liveCtl = ctl;
+  void liveLoop(id, ctl.signal);
+}
+
+async function liveLoop(id: string, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted && id === liveSid) {
+    try {
+      for await (const { id: seq, ev } of streamBus(id, liveSince, signal)) {
+        if (signal.aborted || id !== liveSid) return;
+        if (seq != null) liveSince = seq;
+        onBusEvent(ev);
+      }
+    } catch { /* dropped pipe or the server restarted: resubscribe below */ }
+    if (signal.aborted || id !== liveSid) return;
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+}
+
+function onBusEvent(ev: ChatEvent): void {
+  if (liveReplay) { liveHeld.push(ev); return; }
+  if (ev.t === "queue") { setQueue(ev.queue); return; }     // the waiting list, from any device
+  if (liveLocal) return;                     // our own reply is feeding the view
+  if (ev.t === "snapshot") { void applySnapshot(ev); return; }
+  if (ev.t === "hello") { if (ev.running && !busy) attachLive(sid); return; }
+  if (ev.t === "resync") { attachLive(sid); return; }
+  if (ev.t === "echo") { if (!busy) void followRemote(ev); return; }
+  if (liveRemote) applyLiveEvent(ev);
+}
+
+// the snapshot is the truth about a chat: transcript so far, and whether a run
+// is still going. it's also how a closed window finds its way back in.
+async function applySnapshot(ev: ChatEvent): Promise<void> {
+  const msgs: any[] = Array.isArray(ev.msgs) ? ev.msgs : [];
+  const live: ChatEvent[] = Array.isArray(ev.live) ? ev.live : [];
+  const running = Boolean(ev.running);
+  const label = liveLabel;
+  liveLabel = "";
+  if (!msgs.length && !running) { if (label) view.showToast(`resumed: ${label}`); return; }
+  replay(label, msgs, { quiet: !label });
+  setQueue(ev.queue);
+  if (running) {
+    liveRemote = true;
+    busy = true;
+    chatBarBusy = true;
+    syncHotTimer();
+    view.status.setMode("BUSY");
+    view.beginRun();
+    if (live.length) view.addSystem("this reply was already going — picked it back up mid-way");
+    for (const e of live) applyLiveEvent(e);
+  } else {
+    view.status.setMode("IDLE");
+  }
+  tui.requestRender();
+}
+
+// another device sent a message: pull the transcript, then follow the run.
+async function followRemote(echo?: ChatEvent): Promise<void> {
+  if (busy || liveRemote) return;
+  const said = String(echo?.msg?.text ?? (typeof echo?.msg?.content === "string" ? echo.msg.content : "")).trim();
+  liveReplay = true;
+  liveHeld.length = 0;
+  let running = true;
+  try {
+    const s = await loadSession(sid);
+    running = s.running !== false;
+    replay("", s.msgs ?? [], { quiet: true });
+    const users = (s.msgs ?? []).filter((m: any) => m.role === "user");
+    const lastUser = users.length ? String(users[users.length - 1].text ?? users[users.length - 1].content ?? "") : "";
+    if (said && !lastUser.includes(said)) view.addUser(said);
+    setPlan(s.plan ?? null);
+  } catch { /* nothing saved yet: the stream will draw it */ }
+  liveReplay = false;
+  if (!running) { for (const e of liveHeld.splice(0)) if (e.t !== "turn_end") applyLiveEvent(e); return; }
+  liveRemote = true;
+  busy = true;
+  chatBarBusy = true;
+  syncHotTimer();
+  view.status.setMode("BUSY");
+  view.beginRun();
+  view.showToast("a message came in from another device");
+  for (const e of liveHeld.splice(0)) applyLiveEvent(e);
+  tui.requestRender();
+}
+
+// the same event shapes the POST stream gives us, minus the local-only bookkeeping
+function applyLiveEvent(ev: ChatEvent): void {
+  if (ev.t === "echo" || ev.t === "snapshot" || ev.t === "hello") return;
+  if (ev.t === "queue") { setQueue(ev.queue); return; }
+  if (ev.t === "turn_end") { finishRemote(); return; }
+  if (ev.t === "calls") {
+    stats.tools += (ev.calls ?? []).length;
+    for (const c of ev.calls ?? []) {
+      if (c.name !== "ask_user") continue;
+      const qs = parseAsk(c.args);
+      if (qs.length) pendingAsk = { key: String(c.id ?? Date.now()), qs };
+    }
+  }
+  if (ev.t === "tool" && (ev.denied || /^\s*error/i.test(String(ev.out ?? "")))) stats.failed++;
+  if (ev.t === "plan") { setPlan(ev); return; }
+  if (ev.t === "approve") { approvalQueue.push(approvalFromEvent(ev)); showNextApproval(); return; }
+  if (ev.t === "change") { view.showToast(`changed ${ev.name || "a file"}`); return; }
+  view.apply(ev);
+  tui.requestRender();
+}
+
+function finishRemote(): void {
+  if (!liveRemote) return;
+  liveRemote = false;
+  const fin = view.finish();
+  lastDone = fin;
+  busy = false;
+  chatBarBusy = false;
+  syncHotTimer();
+  stopRequested = false;
+  tui.requestRender();
+}
+
+// the window depends on the model and the chat settings, so ask the server for it
+// whenever either changes instead of waiting for the next reply to tell us
+async function refreshCtx(id = sid): Promise<void> {
+  try {
+    const r = await getContext(id);
+    if (id !== sid) return;
+    view.status.setCtx(Number(r.tokens) || 0, Number(r.window) || 0, id, view.run || "idle");
+    tui.requestRender();
+  } catch { /* server not up yet: the next reply will send it */ }
+}
+
+function openChat(id: string, label: string): void {
+  if (busy) return view.showToast("wait for the reply to finish first");
+  sid = id;
+  incognito = false;
+  view.setSessionId(sid);
+  liveLabel = label || "untitled";
+  attachLive(sid);                  // the snapshot replays the transcript and announces it
+  void refreshCtx(sid);
+  tui.requestRender();
+}
+
+// on start: hand the last chats back, so closing the window by accident costs nothing
+async function startup(): Promise<void> {
+  attachLive(sid);
+  void refreshCtx(sid);
+  let rows: SessionRow[] = [];
+  try { rows = (await listSessions()).filter((r) => !incognitoIds.has(r.id) && !r.archived); } catch { return; }
+  if (!rows.length) return;
+  const when = (r: SessionRow) => `${new Date(r.updated).toLocaleString()}${r.running ? " • still running" : ""}`;
+  const last = rows[0];
+  view.status.setMode("PICKER");
+  const h = openPicker({
+    tui, above: editor, title: "welcome back",
+    onClose: refocusEditor,
+    onPick: (item) => {
+      if (item.value === "__new") return runCommand("/new");
+      openChat(item.value, item.label);
+    },
+  });
+  h.setItems([
+    { value: last.id, label: last.title || "untitled", description: `resume · ${when(last)}` },
+    { value: "__new", label: "new chat", description: "start fresh" },
+    ...rows.slice(1, 9).map((r) => ({ value: r.id, label: r.title || "untitled", description: when(r) })),
+  ]);
+  tui.requestRender();
 }
 
 async function openModels() {
@@ -729,6 +953,11 @@ async function openModels() {
       }
       view.setSessModel(modelLabel);
       view.status.ctxWindow = 0;
+      view.status.ctxTokens = 0;
+      // save the pick to the chat first: the context window follows the model
+      const st = chatSettingsForSend();
+      if (st && !incognito) postChatSettings(sid, st).then(() => refreshCtx()).catch(() => void refreshCtx());
+      else void refreshCtx();
       view.showToast(`model: ${modelLabel}`);
       tui.requestRender();
     },
@@ -777,15 +1006,7 @@ async function openSessions() {
     tui, above: editor, title: "chats",
     onClose: refocusEditor,
     onPick: async (item) => {
-      try {
-        const s = await loadSession(item.value);
-        sid = item.value;
-        incognito = false;
-        view.setSessionId(sid);
-        replay(item.label, s.msgs ?? []);
-        setPlan(s.plan ?? null);
-      } catch (e) { view.addSystem(`could not open chat: ${e}`); }
-      tui.requestRender();
+      openChat(item.value, item.label);
     },
   });
   try {
@@ -848,6 +1069,11 @@ function runCommand(full: string): void {
       view.reset(); view.setSessModel(modelLabel); view.setEffort(effortName(effort));
       setPlan(null);
       view.addSystem(ocGreeterBlock());
+      liveLabel = "";
+      attachLive(sid);
+      view.status.ctxTokens = 0;
+      view.status.ctxWindow = 0;
+      void refreshCtx(sid);
       return;
     case "/stop": case "/cancel": stopActiveRun(); return;
     case "/permissions": case "/auto": void openPermissions(); return;
@@ -877,6 +1103,11 @@ function runCommand(full: string): void {
       view.reset(); view.setSessModel(modelLabel); view.setEffort(effortName(effort));
       view.addSystem(ocGreeterBlock());
       view.showToast("incognito chat: not listed or kept in prompt history");
+      liveLabel = "";
+      attachLive(sid);
+      view.status.ctxTokens = 0;
+      view.status.ctxWindow = 0;
+      void refreshCtx(sid);
       return;
     case "/sessions": void openSessions().catch((e) => view.addSystem("error: " + String(e))); return;
     case "/model": void openModels().catch((e) => view.addSystem("error: " + String(e))); return;
@@ -998,7 +1229,12 @@ editor.onSubmit = async (text: string) => {
   if (!incognito) pushPromptHistory(promptHistory, msg);
   historyPos = -1;
   if (msg.startsWith("/")) { editor.setText(""); runCommand(msg); tui.requestRender(); return; }
-  if (busy) return;
+  if (busy) {
+    // a reply is going: park the message on the server's queue. ctrl+enter pulls it in
+    editor.setText("");
+    void queuePrompt(msg);
+    return;
+  }
   editor.setText("");
   lastPrompt = msg;
 
@@ -1006,7 +1242,6 @@ editor.onSubmit = async (text: string) => {
   chatBarBusy = true;
   syncHotTimer();
   pendingAsk = null;
-  view.addUser(msg);
   usage.recordMessage(sid);
   recordPrompt();
   view.beginRun();
@@ -1015,8 +1250,21 @@ editor.onSubmit = async (text: string) => {
 
   try {
     stopRequested = false;
+    liveLocal = true;   // the bus echoes our own run too: the POST stream is the copy in the view
     const sent = /(^|\s)@\S/.test(msg) ? `[working directory: ${process.cwd()}]\n\n${msg}` : msg;
+    let turns = 0;
     for await (const ev of stoppable(streamChat({ sid, text: sent, settings: chatSettingsForSend() }))) {
+      if (ev.t === "echo") {
+        // our own message — and a queued one the server picked up as the next turn in this stream
+        const said = echoTextOf(ev);
+        if (turns > 0) lastDone = view.finish();
+        if (said) view.addUser(said);
+        if (turns > 0) view.beginRun();
+        turns++;
+        tui.requestRender();
+        continue;
+      }
+      if (ev.t === "queue") { setQueue(ev.queue); tui.requestRender(); continue; }
       if (ev.t === "calls") stats.tools += (ev.calls ?? []).length;
       if (ev.t === "calls") {
         for (const c of ev.calls ?? []) {
@@ -1062,6 +1310,7 @@ editor.onSubmit = async (text: string) => {
     lastDone = { ms: 0, bits: "error", isError: true };
     view.apply({ t: "error", text: String(e) });
   } finally {
+    liveLocal = false;
     busy = false;
     chatBarBusy = false;
     syncHotTimer();
@@ -1078,4 +1327,5 @@ if (process.stdout.isTTY) {
   process.once("exit", () => { try { process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1049l"); } catch {} });
 }
 tui.start();
+void startup();
 
