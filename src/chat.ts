@@ -489,20 +489,22 @@ export class ToolGroup implements Component {
       cards.map((c) => c.state + ":" + c.secs + ":" + c.out.length).join(",");
     if (key === this.cacheKey) return this.cacheLines;
     const expanded = this.view.expandTools;
-    const running = cards.some((c) => c.state === "running");
-    const bad = cards.filter((c) => c.state === "failed" || c.state === "denied").length;
-    const counts = new Map<string, number>();
-    for (const c of cards) counts.set(ocToolDisplayName(c.name), (counts.get(ocToolDisplayName(c.name)) ?? 0) + 1);
-    const names = [...counts].map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(", ");
-    const secs = cards.reduce((s, c) => s + c.secs, 0);
-    const timing = running ? "" : dim(` · ${secs.toFixed(1)}s`);
-    const hint = expanded ? "" : dim("  · ctrl+o expand");
-    const failedText = bad ? ` ${red(`· ${bad} failed`)}` : "";
-    const bar = bad ? red("▌") : dim("▌");
-    const lines = [truncateToWidth(`${TOOL_GUIDE}${bar} ${bold(names)}${failedText}${timing}${hint}`, width)];
+    
+    // compact group header: list each tool once
+    const lines: string[] = [];
+    for (const c of cards) {
+      const argSummary = toolArgSummary(c.name, c.args);
+      const header = `${TOOL_GUIDE}● ${bold(ocToolDisplayName(c.name))}${argSummary ? `(${argSummary})` : ""}`;
+      lines.push(truncateToWidth(header, width));
+    }
+    
     if (!expanded) { this.cacheKey = key; this.cacheLines = lines; return lines; }
-    for (const c of cards) lines.push(...c.render(width, false, TOOL_GUIDE + "  "));
-    this.cacheKey = key; this.cacheLines = lines;
+    
+    // expanded: show each card's full output
+    lines.length = 0;
+    for (const c of cards) lines.push(...c.render(width, false, TOOL_GUIDE));
+    this.cacheKey = key;
+    this.cacheLines = lines;
     return lines;
   }
   invalidate() { this.cacheKey = ""; }
