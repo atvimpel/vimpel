@@ -349,6 +349,7 @@ def build_system(c, s, mode=None, tier=None):
                  "  read_file path=app.py offset=1 limit=80\n"
                  "  edit file_path=app.py old_string=return 'bye' new_string=return 'goodbye'\n"
                  "  bash command=python -m pytest -q description=Run tests\n"
+                 "  (bash and task ALWAYS need a description: a 3-10 word label. Never omit it.)\n"
                  "  todo_write todos=[{\"content\":\"Fix greet\",\"status\":\"in_progress\"}]")
     else:
         base += ("\n\nTOOL USE - Claude Code / Codex rules:\n"
@@ -580,9 +581,6 @@ def validate_tool_args(name, tool, args):
         return "error: %s needs a JSON object of arguments, got %s." % (name, type(args).__name__)
     if args.get("_invalid_json"):
         return "error: the arguments for '%s' were not valid JSON. Send the call again with a JSON object." % name
-    if not str(args.get("title") or "").strip():
-        return ("error: %s was not run because it has no title. Every tool call needs a \"title\": 5 to 13 plain words "
-                "saying what this call does. Send the call again with a title." % name)
     params = (tool or {}).get("parameters") or {}
     props = params.get("properties") or {}
     required = params.get("required") or []
@@ -1279,7 +1277,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                     raise
             for k in calls:
                 a = k.get("args")
-                # title is required on every call (like rename_chat): it stays in the args until validation has run
+                # Generate the UI label locally; tool schemas and model arguments do not require a title.
                 t = a.get("title") if isinstance(a, dict) else None
                 title = " ".join(str(t).split())[:80] if t else ""
                 k["title"] = title or fallback_title(k["name"], a)
@@ -1400,7 +1398,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                     invalid = True
                     k["_validation_error"] = _val_err
                 if isinstance(k["args"], dict):
-                    k["args"].pop("title", None)   # validated above; the tool itself never sees it
+                    k["args"].pop("title", None)   # UI-only metadata; never pass it to the tool implementation
                 ok = known and not invalid
                 denied = False
 
@@ -1569,7 +1567,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                 if n_fail >= 3:
                     out = (str(out) + f"\n\nThis exact call has now failed {n_fail} times. Do not repeat it: "
                            "change the arguments, use a different tool, or tell the user what is blocking you.")
-                if n_fail >= 5:
+                if n_fail >= 2:
                     stuck = k["name"]
                 res = out
                 if isinstance(res, str) and res.lstrip().startswith("{"):
@@ -1595,7 +1593,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
             if interrupted:
                 continue
             if stuck:
-                end_turn(f"I stopped after '{stuck}' failed with the same input 5 times, "
+                end_turn(f"I stopped after '{stuck}' failed twice with the same input, "
                          "so I didn't keep repeating it. Tell me what to change, or say 'try again' "
                          "and I will take another approach from the tool results so far.")
                 break

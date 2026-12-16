@@ -8,6 +8,7 @@ export const SLASH: Suggestion[] = [
   { label: "cmd", value: "/cmd", description: "run a local shell command, output shown here" },
   { label: "stats", value: "/stats", description: "prompts and tokens per day, as a contribution grid" },
   { label: "again", value: "/again", description: "retry the last prompt, e.g. after an error" },
+  { label: "history", value: "/history", description: "pick a past prompt to edit and resend" },
   { label: "incognito", value: "/incognito", description: "start a chat that isn't listed or kept in prompt history" },
   { label: "plan", value: "/plan", description: "show or fold the plan" },
   { label: "permissions", value: "/permissions", description: "manual or auto permission mode" },

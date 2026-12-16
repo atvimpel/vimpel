@@ -1,6 +1,7 @@
 import { execSync, type ExecSyncOptionsWithStringEncoding } from "node:child_process";
 import * as path from "node:path";
 import { CFG, darkPalette, terminalInk } from "./theme.ts";
+import { RAIL } from "./layout.ts";
 
 // title icon: a right-pointing triangle (U+25B6)
 export const OC_ICON = "\u25B6";
@@ -73,8 +74,13 @@ export function ocGreeterBlock(now?: Date): string {
   const greet = cut < 0 ? text : text.slice(0, cut);
   const meta = cut < 0 ? "" : text.slice(cut + 3);
   const accent = terminalInk(darkPalette().accent);
-  const brand = `${accent(OC_ICON)} \x1b[1mvim\x1b[3mpel\x1b[23;22m \x1b[38;2;255;154;60m▌\x1b[39m${CFG.version ? ` \x1b[2m${CFG.version}\x1b[22m` : ""}`;
-  const greetLine = `\x1b[1m${greet}\x1b[22m${meta ? `  \x1b[2m· ${meta}\x1b[22m` : ""}`;
-  const lines = [brand, greetLine, `\x1b[2m${ocSessionTip()}\x1b[22m`];
+  // the greeting is a section on the rail: the brand is the start node, the greeting hangs off it
+  const brand = `${accent(RAIL.nodeNow)} \x1b[1mvim\x1b[3mpel\x1b[23;22m \x1b[38;2;255;154;60m▌\x1b[39m${CFG.version ? ` \x1b[2m${CFG.version}\x1b[22m` : ""}`;
+  const greetLine = `\x1b[1m${greet}\x1b[22m`;
+  const metaLine = meta ? `\x1b[2m${meta}\x1b[22m` : "";
+  const tip = `\x1b[2m${ocSessionTip()}\x1b[22m`;
+  const lines = [` ${brand}`, ` ${RAIL.line}`, ` ${RAIL.branch} ${greetLine}`];
+  if (metaLine) lines.push(` ${RAIL.line}  ${metaLine}`);
+  lines.push(` ${RAIL.line}`, ` ${RAIL.line}  ${tip}`);
   return lines.join("\n");
 }

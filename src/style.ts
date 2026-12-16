@@ -1,6 +1,9 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { darkPalette, terminalInk } from "./theme.ts";
 
-export const cyan = (s: string) => `\x1b[36m${s}\x1b[39m`;
+// kept the name "cyan" for every existing call site, but it now follows the
+// theme's accent color instead of a hardcoded ANSI 36 — one accent, everywhere
+export const cyan = (s: string) => terminalInk(darkPalette().accent)(s);
 export const bold = (s: string) => `\x1b[1m${s}\x1b[22m`;
 export const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 

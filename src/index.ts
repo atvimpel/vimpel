@@ -6,10 +6,12 @@ import {
   type Component,
   type SelectItem,
 } from "@earendil-works/pi-tui";
+import { railGap } from "./layout.ts";
+import { ContextOverlay } from "./context-overlay.ts";
 import { ChatView, parseGitStatus, pushPromptHistory } from "./chat.ts";
 import { streamChat, streamBus, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, getContext, postConfig, postChatSettings, postQueue, injectQueue, getQueue, clearQueue, modelLabelFromList, type ModelList, type SessionRow, type ChatEvent, type QueueRow } from "./client.ts";
 import { openPicker, pickerOpen } from "./picker.ts";
-import { CFG, ocDur, ocRand, ocTokFmt, ORANGE_RAMP } from "./theme.ts";
+import { CFG, ocDur, ocRand, ORANGE_RAMP } from "./theme.ts";
 import { ocGreeterBlock, ocSessionTip } from "./greeter.ts";
 import { clampEffort, effortName, effortSettings, effortPickerItems, parseEffort, effortSummary, type EffortLevel } from "./effort.ts";
 import { ChatBarChips, QueueBar, chatBarBorderColor, chatBarShortIds, type ChatBarSeg } from "./chatbar.ts";
@@ -32,6 +34,7 @@ const HELP = [
   "**commands:**",
   "- **/cmd <command>** — run a command in your local shell; the output shows here and the agent doesn't see it",
   "- **/queue** — clear queued messages · Ctrl-Enter sends the oldest into the reply in progress",
+  "- **/history** — pick a past prompt to load it into the composer, edit it, and send it as a new message · esc cancels the edit",
   "- **/stats** — prompts and tokens in/out per day as a contribution grid, saved to the data folder's usage.json",
   "- **chat bar** — input border dims when idle, accent while the agent is busy · below the input: session · think · run status · current time, plus char count · ≈tok · +N more · 📋 paste flash · empty box shows a rotating hint",
   "- **Ctrl-o** — scroll mode · j/k lines · Ctrl-d/Ctrl-u half page · gg/G top/bottom · / find · q/Esc back to typing · mouse wheel works too, Shift-drag still selects\n",
@@ -71,9 +74,10 @@ const chatBarState = {
     segs.push({ p: 2, t: thinkSegText(), k: "dim" });
     if (CFG.vimStatusClock !== false) segs.push({ p: 0, t: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), k: "dim" });
     if (incognito) segs.push({ p: 3, t: "incognito", k: "session" });
-    // moved out of the old standalone status bar: tokens in/out, the active model, and the run summary
-    const { inTokens, outTokens } = view.status;
-    if (inTokens || outTokens) segs.push({ p: 2.3, t: `↑${ocTokFmt(inTokens)} ↓${ocTokFmt(outTokens)}`, k: "dim" });
+    // moved out of the old standalone status bar: active model and the run summary.
+    // tokens in/out live only in run-status.ts's rule above the composer now — that one is
+    // the accurate, live-updating count (it includes the in-flight streaming draft); this
+    // spot was a stale cumulative snapshot sitting right next to it looking like a duplicate.
     if (modelLabel) segs.push({ p: 2.6, t: modelLabel, k: "dim" });
     return segs;
   },
@@ -109,7 +113,8 @@ class OcChatBarStrip implements Component {
 }
 const chatBarChipsStrip = new OcChatBarStrip();
 class OcComposerGap implements Component {
-  render(_width: number): string[] { return [""]; }
+  // the gap above the composer is part of the rail, not a blank row that cuts it
+  render(_width: number): string[] { return [railGap()]; }
   invalidate() {}
 }
 const composerGap = new OcComposerGap();
@@ -248,6 +253,7 @@ function showNextApproval() {
   const title = `approve · ${a.reason || "a tool wants to run"}`.slice(0, 70);
   openPicker({
     tui, above: editor, title,
+    flat: true,
     items: [
       { value: "allow", label: "allow", description: firstLine.slice(0, 60) },
       { value: "deny", label: "deny" },
@@ -422,6 +428,7 @@ async function openPermissions() {
   try { on = !!(await getConfig()).auto; } catch {}
   openPicker({
     tui, above: editor, title: "permission mode",
+    flat: true,
     items: [
       { value: "manual", label: "manual", description: `${on ? "" : "current · "}asks before new tools or visiting new sites` },
       { value: "auto", label: "auto", description: `${on ? "current · " : ""}works on its own, stops only if something looks risky` },
@@ -433,6 +440,7 @@ async function openPermissions() {
       if (!want) { void setAutoMode(false); return; }
       openPicker({
         tui, above: editor, title: "enable auto mode?",
+        flat: true,
         items: [
           { value: "enable", label: "enable auto mode", description: "file writes and shell commands run without asking" },
           { value: "keep", label: "keep manual" },
@@ -553,6 +561,8 @@ void awayDigestAtLoad();
 const promptHistory: string[] = [];
 let historyPos = -1;
 let historyDraft = "";
+// set when a past prompt has been loaded for editing. sending it posts a new message: the original turn stays in the transcript
+let editingPrompt: string | null = null;
 function recallPrompt(dir: -1 | 1): boolean {
   const n = promptHistory.length;
   if (!n || pickerOpen() || pendingAsk) return false;
@@ -581,13 +591,19 @@ function openPromptHistory() {
   view.status.setMode("PICKER");
   openPicker({
     tui, above: editor, title: "history",
+    flat: true,
     items: promptHistory.map((p) => {
       const first = p.split("\n")[0] ?? "";
       const label = first.length > 70 ? first.slice(0, 69) + "…" : first;
       return { value: p, label, description: p.includes("\n") ? `${p.split("\n").length} lines` : "" };
     }),
     onClose: refocusEditor,
-    onPick: (item) => { editor.setText(item.value); tui.requestRender(); },
+    onPick: (item) => {
+      editor.setText(item.value);
+      editingPrompt = item.value;
+      view.showToast("editing a past prompt · enter sends it as a new message · esc cancels");
+      tui.requestRender();
+    },
   });
 }
 
@@ -612,6 +628,7 @@ function openChanges() {
   view.status.setMode("PICKER");
   openPicker({
     tui, above: editor, title: "changes",
+    flat: true,
     items: files.map((f) => ({ value: `${f.status}\t${f.path}`, label: f.path, description: f.status })),
     onClose: refocusEditor,
     onPick: (item) => {
@@ -631,6 +648,7 @@ tui.addInputListener((raw) => {
   if (data === "\x1b[O") { focused = false; return {}; }
   if (data === "\x03" || data === "\x04") quit();
   if (data === "\x1b" && planEditing) { planEditing = false; editor.setText(""); view.showToast("plan edit cancelled"); tui.requestRender(); return {}; }
+  if (data === "\x1b" && editingPrompt !== null && !busy) { editingPrompt = null; editor.setText(""); view.showToast("edit cancelled"); tui.requestRender(); return {}; }
   if (data === "\x1b" && busy && !editor.getText().startsWith("/")) stopActiveRun();
   if (data === "\x14") { view.toggleThinking(); tui.requestRender(true); }
   if (data === "\x0f") { view.toggleTools(); tui.requestRender(true); }
@@ -662,17 +680,25 @@ function copyLastReply() {
   view.showToast(`reply copied · ${reply.length} chars`);
 }
 function showCtxOverlay() {
-  const pct = view.status.ctxPct();
-  const bits: string[] = [];
-  bits.push(`context ${pct}%`);
-  if (view.status.ctxTokens) bits.push(`${view.status.ctxTokens} tokens`);
-  if (view.status.ctxWindow) bits.push(`window ${view.status.ctxWindow}`);
-  if (view.status.outTokens) bits.push(`${view.status.outTokens} out`);
-  if (view.sessCost != null) bits.push(`cost $${view.sessCost.toFixed(2)}`);
-  if (view.sessModel) bits.push(`model ${view.sessModel}`);
-  bits.push(`effort ${effortSummary(effort)}`);
-  const spark = view.status.ctxHist.spark(80);
-  view.addSystem(`**context overlay**\n- ${bits.join(" · ")}` + (spark ? `\n- history ${spark}` : ""));
+  const s = view.status;
+  const window = s.ctxWindow ?? 0;
+  const tokens = s.ctxTokens ?? 0;
+  const overlay = new ContextOverlay({
+    pct: s.ctxPct(),
+    tokens,
+    window,
+    outTokens: s.outTokens || undefined,
+    cost: view.sessCost ?? null,
+    model: view.sessModel ?? null,
+    effort: effortSummary(effort),
+    history: s.ctxHist.spark(40) || undefined,
+  }, () => {
+    editor.setOverlay(null);
+    refocusEditor();
+    tui.requestRender(true);
+  });
+  editor.setOverlay(overlay);
+  tui.requestRender(true);
 }
 
 function openTier() {
@@ -681,6 +707,7 @@ function openTier() {
   view.status.setMode("PICKER");
   openPicker({
     tui, above: editor, title: "insights",
+    flat: true,
     items: TIERS.map((t) => ({
       value: t.id,
       label: t.id === current ? `${t.name} · current` : t.name,
@@ -975,6 +1002,8 @@ async function openModels() {
   view.status.setMode("PICKER");
   const h = openPicker({
     tui, above: editor, title: "model",
+    flat: true,
+    currentValue: model ?? undefined,
     onClose: refocusEditor,
     onPick: (item) => {
       model = item.value;
@@ -1036,6 +1065,7 @@ async function openSessions() {
   view.status.setMode("PICKER");
   const h = openPicker({
     tui, above: editor, title: "chats",
+    flat: true,
     onClose: refocusEditor,
     onPick: async (item) => {
       openChat(item.value, item.label);
@@ -1063,7 +1093,7 @@ async function askAside(question: string): Promise<void> {
   let failed = "";
   view.showToast("asking on the side…");
   try {
-    for await (const ev of streamChat({ sid: aside, text: question, settings: chatSettingsForSend() })) {
+    for await (const ev of streamChat({ sid: aside, text: question, settings: chatSettingsForSend(), temporary: true })) {
       if (ev.t === "delta") streamed += ev.text ?? "";
       else if (ev.t === "final" && typeof ev.content === "string") final = ev.content;
       else if (ev.t === "error") failed = String(ev.text ?? "unknown error");
@@ -1188,6 +1218,7 @@ function runCommand(full: string): void {
       view.addSystem(`**${hits.length} match${hits.length === 1 ? "" : "es"} for "${arg}":**\n` + hits.map((h) => `- ${h}`).join("\n"));
       return;
     }
+    case "/history": openPromptHistory(); return;
     case "/scroll": toggleNativeScroll(); return;
     case "/help": view.addSystem(HELP); return;
     default: view.addSystem(`unknown command: ${cmd} (try /help)`);
@@ -1259,6 +1290,8 @@ editor.onSubmit = async (text: string) => {
   }
   const msg = text.trim();
   if (!msg) return;
+  // whatever was loaded from history has now been sent (or queued) as a new message
+  editingPrompt = null;
   if (!incognito) pushPromptHistory(promptHistory, msg);
   historyPos = -1;
   if (msg.startsWith("/")) { editor.setText(""); runCommand(msg); tui.requestRender(); return; }
@@ -1287,7 +1320,7 @@ editor.onSubmit = async (text: string) => {
     liveLocal = true;   // the bus echoes our own run too: the POST stream is the copy in the view
     const sent = /(^|\s)@\S/.test(msg) ? `[working directory: ${process.cwd()}]\n\n${msg}` : msg;
     let turns = 0;
-    for await (const ev of stoppable(streamChat({ sid, text: sent, settings: chatSettingsForSend() }))) {
+    for await (const ev of stoppable(streamChat({ sid, text: sent, settings: chatSettingsForSend(), temporary: incognito }))) {
       if (ev.t === "echo") {
         // our own message — and a queued one the server picked up as the next turn in this stream
         const said = echoTextOf(ev);

@@ -1,13 +1,13 @@
 
+import { CFG, ocTokFmt, ocUsd, darkPalette, terminalInk } from "./theme.ts";
+
 const sgr = (open: number, close: number) => (s: string) => `\x1b[${open}m${s}\x1b[${close}m`;
 export const dim = sgr(2, 22);
 export const bold = sgr(1, 22);
-export const red = sgr(31, 39);
-export const green = sgr(32, 39);
+export const red = terminalInk(darkPalette().error);
+export const green = terminalInk(darkPalette().success);
 export const yellow = sgr(33, 39);
-export const cyan = sgr(36, 39);
-
-import { CFG, ocTokFmt, ocUsd } from "./theme.ts";
+export const cyan = terminalInk(darkPalette().accent);
 
 // ---- diff ----
 export type DiffOp = [string, string];

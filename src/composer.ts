@@ -5,12 +5,12 @@ import {
   type Component,
   type Focusable,
 } from "@earendil-works/pi-tui";
-import { titleLine } from "./style.ts";
 import { darkPalette, terminalInk } from "./theme.ts";
 import {
   chatBarRightText,
   type ChatBarState,
 } from "./chatbar.ts";
+import { RAIL, RAIL_CHILD, RAIL_GUTTER, railRow } from "./layout.ts";
 
 const MAX_ROWS = 8;
 const MENU_ROWS = 5;
@@ -92,17 +92,6 @@ const COMMAND_ICON = "⌘";
 
 function withCursor(s: string, col: number): string {
   return s.slice(0, col) + CURSOR_MARKER + "\x1b[5m▏\x1b[25m" + s.slice(col);
-}
-
-// one composer row with right-aligned status. the typed text is never cut to make room:
-// if the row has no space left for the status, the status is skipped instead
-function joinRow(left: string, right: string, width: number): string {
-  const l = truncateToWidth(left, width);
-  if (!right) return l;
-  const rw = visibleWidth(right);
-  const lw = visibleWidth(l);
-  if (lw + rw + 2 > width) return l;
-  return l + " ".repeat(width - lw - rw) + right;
 }
 
 // menu colours by distance from the selected item, built from the theme's terminal slots:
@@ -194,8 +183,18 @@ export class Composer implements Component, Focusable {
     let offset = 0;
     for (const logical of this.text.split("\n")) {
       if (logical.length === 0) rows.push({ start: offset, text: "" });
-      for (let i = 0; i < logical.length; i += w) {
-        rows.push({ start: offset + i, text: logical.slice(i, i + w) });
+      let pos = 0;
+      while (pos < logical.length) {
+        // a row ends after the last space that fits, so words stay whole;
+        // only a word longer than the whole row is broken mid-word
+        let end = Math.min(logical.length, pos + w);
+        if (end < logical.length) {
+          let k = end - 1;
+          while (k > pos && logical[k] !== " ") k--;
+          if (k > pos) end = k + 1;
+        }
+        rows.push({ start: offset + pos, text: logical.slice(pos, end) });
+        pos = end;
       }
       offset += logical.length + 1;
     }
@@ -218,8 +217,9 @@ export class Composer implements Component, Focusable {
     this.cursor = i;
   }
 
+  // the text width: the bar takes 3 cells, and the cursor needs one more on a full row
   private layoutWidth(): number {
-    return Math.max(1, this.lastWidth - 2);
+    return Math.max(1, this.lastWidth - 4);
   }
 
   private pasteBuf: string | null = null;
@@ -327,47 +327,51 @@ export class Composer implements Component, Focusable {
 
   private renderMenu(width: number, items: Suggestion[]): string[] {
     const sel = Math.min(this.menuIndex, items.length - 1);
-    const tok = this.active()?.token ?? "";
-    const title = tok.startsWith("@") ? "files" : tok.startsWith("/") ? "commands" : "suggestions";
     const out: string[] = [];
-    out.push(titleLine(title, `${sel + 1}/${items.length}`, width));
 
     const start = Math.max(0, Math.min(sel - Math.floor(MENU_ROWS / 2), items.length - MENU_ROWS));
     const end = Math.min(items.length, start + MENU_ROWS);
     const labelW = Math.min(24, Math.max(...items.slice(start, end).map((s) => visibleWidth(s.label))));
 
-    // vertical compass: colour steps down with distance from the needle
-    out.push(dim("│"));
+    // the menu is a section on the rail: every row is a branch, the selected one is the
+    // filled node, and the rail runs on into the composer below
     for (let i = start; i < end; i++) {
       const it = items[i];
       const d = Math.abs(i - sel);
+      const glyph = i === sel ? menuTone(0, RAIL.nodeNow) : dim(RAIL.nodeOpen);
       const labelText = truncateToWidth(it.label, labelW);
       const pad = " ".repeat(Math.max(0, labelW - visibleWidth(labelText)));
-      const descW = Math.max(0, width - 3 - labelW - 2);
+      const descW = Math.max(0, width - 4 - labelW - 2);
       const desc = it.description ? truncateToWidth(it.description, descW) : "";
       const descPart = desc ? "  " + dim(desc) : "";
-      const axisText = d === 0 ? "▶─" : "┼─";
-      const row = menuTone(d, axisText) + " " + menuTone(d, labelText) + pad + descPart;
-      out.push(truncateToWidth(row, width));
+      out.push(truncateToWidth(railRow(RAIL.branch, `${glyph} ${menuTone(d, labelText)}${pad}${descPart}`), width));
     }
-    out.push(dim("│"));
+    if (end < items.length) out.push(truncateToWidth(railRow(RAIL.line, dim(`⌄ ${items.length - end} more`)), width));
+    // no horizontal rule: the rail keeps running down to the composer's heavy edge
+    out.push(truncateToWidth(RAIL_CHILD.trimEnd(), width));
     return out;
   }
 
   private statusText(width: number, hidden: number): string {
     const HINT = /esc interrupt|\/ commands|ctrl\+/;
-    const segs = [...this.state.getBottomSegs()].sort((x, y) => x.p - y.p).map((x) => x.t).filter((t) => t && !HINT.test(t));
+    // segments in priority order: the first ones are the most important and are kept longest
+    let segs = [...this.state.getBottomSegs()].sort((x, y) => x.p - y.p).map((x) => x.t).filter((t) => t && !HINT.test(t));
+    // the right-hand counters are never clipped by their own width, so they can't cut the row short
     const right = chatBarRightText({
       text: this.text, hidden: Math.max(0, hidden), imageCount: this.state.getImages().length,
-      width, now: Date.now(), pasteFlashAt: this.pasteFlashAt, pasteChars: this.pasteChars,
+      width: 10000, now: Date.now(), pasteFlashAt: this.pasteFlashAt, pasteChars: this.pasteChars,
     });
-    const text = [segs.join(" · "), right].filter(Boolean).join(" · ");
-    return text ? dim(truncateToWidth(text, Math.floor(width / 2))) : "";
+    const join = () => [segs.join(" · "), right].filter(Boolean).join(" · ");
+    // drop the least important segments until everything fits; only clip if even one can't
+    while (segs.length > 1 && visibleLen(join()) > width) segs = segs.slice(0, -1);
+    const text = join();
+    return text ? dim(truncateToWidth(text, width)) : "";
   }
 
   render(width: number): string[] {
     this.lastWidth = width;
-    const contentW = Math.max(1, width - 2);
+    // same width as layoutWidth(): leaves room for the cursor so a full row never overflows
+    const contentW = this.layoutWidth();
     const { rows, row, col } = this.layout(contentW);
 
     const winStart = rows.length > MAX_ROWS
@@ -384,7 +388,8 @@ export class Composer implements Component, Focusable {
       if (items.length && this.focused) lines.push(...this.renderMenu(width, items));
     }
 
-    const bar = "\x1b[1m┃\x1b[22m ";
+    // the composer's heavy left edge is the live end of the rail
+    const bar = RAIL_GUTTER + "\x1b[1m" + RAIL.heavy + "\x1b[22m ";
     const input: string[] = [];
     if (!this.text) {
       const hint = "";
@@ -397,13 +402,18 @@ export class Composer implements Component, Focusable {
       });
     }
 
-    // status sits inside the composer, on its last row, right aligned
-    const last = input.length - 1;
-    input[last] = joinRow(input[last], this.statusText(width, hidden), width);
     lines.push(...input);
+    // the status hangs off the composer's foot, on its own row under the input
+    // one space between the foot and the status, and no more: strip any leading padding the status brings
+    const status = this.statusText(width - 4, hidden).replace(/^(\x1b\[[0-9;]*m| )+/, (m) => m.replace(/ /g, ""));
+    lines.push(truncateToWidth(`${RAIL_GUTTER}${dim(RAIL.foot)} ${status}`, width));
     return lines;
   }
 
   invalidate() {}
 }
 
+
+function visibleLen(s: string): number {
+  return s.replace(/\x1b\[[0-9;]*m/g, "").length;
+}

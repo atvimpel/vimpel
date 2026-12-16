@@ -197,10 +197,10 @@ TOOLS = [
     T("knowledge_search", "Search the local Vimpel knowledge base. Returns matching passages with source names and chunk references.", {"query": S_}, opt=("collection",)),
     T("edit", "Edit ONE file by exact string replacement. Workhorse for small changes. old_string must match EXACTLY and appear exactly once unless replace_all=true. Read file first. Returns diff. Args: file_path, old_string, new_string, replace_all=true/false.", {"file_path": S_, "old_string": S_, "new_string": S_, "replace_all": S_}, True, opt=("replace_all",)),
     T("multi_edit", "Several edits to ONE file, atomic. If any old_string fails, NOTHING writes. Args: file_path, edits = JSON array string of {old_string, new_string}.", {"file_path": S_, "edits": S_}, True),
-    T("bash", "Run a shell command. description is REQUIRED (3-10 words, shown in UI). Returns exit code, duration, stdout/stderr. Use for tests, builds, git. Args: command, description, timeout, run_in_background=true/false.", {"command": S_, "description": S_, "timeout": S_, "run_in_background": S_}, True, opt=("timeout", "run_in_background")),
+    T("bash", "Run a shell command. description is REQUIRED (3-10 words, shown in UI). Returns exit code, duration, stdout/stderr. Use for tests, builds, git. Args: command, description, timeout, run_in_background=true/false.", {"command": S_, "description": S_, "timeout": S_, "run_in_background": S_}, True, opt=("timeout", "run_in_background", "description")),
     T("bash_output", "Poll a background bash job from bash run_in_background=true. Args: job_id.", {"job_id": S_}),
     T("todo_write", "Manage task list. Call FIRST for multi-step tasks, then after each step. Exactly ONE in_progress. Args: todos = JSON array string of {content, status: pending/in_progress/completed, priority}.", {"todos": S_}),
-    T("task", "Spawn SUBAGENT for exploration/research/planning. Read-only, max 6 steps, returns concise summary with file:line refs. Do NOT use for edits/writes. Args: description, prompt, subagent_type Explore/Plan/General.", {"description": S_, "prompt": S_, "subagent_type": S_}, opt=("subagent_type",)),
+    T("task", "Spawn SUBAGENT for exploration/research/planning. Read-only, max 6 steps, returns concise summary with file:line refs. Do NOT use for edits/writes. Args: description, prompt, subagent_type Explore/Plan/General.", {"description": S_, "prompt": S_, "subagent_type": S_}, opt=("subagent_type", "description")),
     T("load_skill", "Load a SKILL on demand. Skills are NOT in system prompt - only names are. Call with skill name when trigger matches. Args: skill.", {"skill": S_}),
 ]
 
@@ -1997,6 +1997,12 @@ def run_tool(name, args, d):
         return call_connector(name[len("connector_"):], args.get("payload", "{}"))
     if name.startswith("mcp_"):
         return call_mcp(name, args)
+    if name == "bash" and not str(args.get("description") or "").strip():
+        cmd = str(args.get("command") or "").strip()
+        args = {**args, "description": ("Run: " + cmd)[:60] if cmd else "Run shell command"}
+    if name == "task" and not str(args.get("description") or "").strip():
+        p = str(args.get("prompt") or "").strip()
+        args = {**args, "description": ("Explore: " + p)[:60] if p else "Subagent task"}
     return execute_tool(name, args, d)
 
 

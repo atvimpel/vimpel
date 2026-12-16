@@ -1,7 +1,6 @@
 import {
   Container,
   Markdown,
-  Spacer,
   Text,
   truncateToWidth,
   type Component,
@@ -12,10 +11,11 @@ import type { ChatEvent } from "./client.ts";
 import { ThinkingBlock } from "./thinking.ts";
 import { toolArgSummary, toolResultSummary } from "./tool-summary.ts";
 import { RunStatusLine } from "./run-status.ts";
+import { RAIL } from "./layout.ts";
 import { toolVerb, thinkVerb, nextThinkVerb } from "./verbs.ts";
 import { basename } from "node:path";
 import { spawnSync } from "node:child_process";
-import { CFG, ocRand, ocTokFmt, ocLoaderFrames, ocDurFine, ORANGE_RAMP } from "./theme.ts";
+import { CFG, ocRand, ocTokFmt, ocLoaderFrames, ocDurFine, ORANGE_RAMP, darkPalette, terminalInk } from "./theme.ts";
 import {
   dim as diffDim, bold as diffBold, red as diffRed, green as diffGreen,
   ocDiffHunksFor, ocDiffHunkCounts, ocDiffMode, ocDiffRenderSplit, ocDiffRenderUnified, ocDiffHasBothSides,
@@ -32,9 +32,9 @@ const bold = sgr(1, 22);
 const italic = sgr(3, 23);
 const underline = sgr(4, 24);
 const strike = sgr(9, 29);
-const red = sgr(31, 39);
-const green = sgr(32, 39);
-const cyan = sgr(36, 39);
+const red = terminalInk(darkPalette().error);
+const green = terminalInk(darkPalette().success);
+const cyan = terminalInk(darkPalette().accent);
 
 export const markdownTheme: MarkdownTheme = {
   heading: (t) => bold(t),
@@ -91,8 +91,20 @@ class Hang implements Component {
   invalidate() { this.child.invalidate?.(); }
 }
 
-const USER_ICON = "> ";
-const TOOL_GUIDE = "";
+// the timeline: each prompt is a node, and the rail runs down the transcript from it
+const USER_NODE = " " + RAIL.node + " ";
+const RAIL_LINE = " " + RAIL.line + " ";
+// tool branches: lead is the call's own line, cont is what its detail lines hang from
+// grid: node glyph col 1, top-level text col 3; child glyph col 4, child text col 6
+const BRANCH = {
+  mid: { lead: " " + RAIL.branch + " ", cont: " " + RAIL.line + "  " },
+  last: { lead: " " + RAIL.last + " ", cont: "    " },
+};
+// one glyph per call: running ◌, ok ●, failed or denied ✗
+function callGlyph(state: "running" | "ok" | "denied" | "failed"): string {
+  if (state === "failed" || state === "denied") return red(RAIL.fail);
+  return cyan(state === "running" ? RAIL.running : RAIL.node);
+}
 const replyText = (raw: string) => raw.replace(/^\s+/, "");
 export { ocTokFmt };
 export function sparkline(samples: number[]): string {
@@ -435,30 +447,29 @@ export class ToolCard implements Component {
     this.state = denied ? "denied" : /^\s*error/i.test(this.out) ? "failed" : "ok";
     this.cacheKey = "";
   }
-  render(width: number, compact = false, indent = TOOL_GUIDE): string[] {
-    const key = `${width}|${compact ? 1 : 0}|${indent}|${this.state}|${this.secs}|${this.out.length}|${this.view.expandTools ? 1 : 0}`;
+  render(width: number, compact = false, lead = BRANCH.mid.lead, cont = BRANCH.mid.cont): string[] {
+    const key = `${width}|${compact ? 1 : 0}|${lead}|${cont}|${this.state}|${this.secs}|${this.out.length}|${this.view.expandTools ? 1 : 0}`;
     if (key === this.cacheKey) return this.cacheLines;
-    const lines = this.buildLines(width, compact, indent);
+    const lines = this.buildLines(width, compact, lead, cont);
     this.cacheKey = key;
     this.cacheLines = lines;
     return lines;
   }
-  private buildLines(width: number, compact: boolean, indent: string): string[] {
+  private buildLines(width: number, compact: boolean, lead: string, cont: string): string[] {
     const argSummary = toolArgSummary(this.name, this.args);
     // the title is plain prose describing what this call is doing: the model's own
     // summary for the call when the server sent one, otherwise a verb + target sentence.
     // no parenthesised args here — those go on their own detail line underneath.
-    const title = this.label?.summary || [verbOf(this.name, this.label), this.target].filter(Boolean).join(" ");
-    const header = `${indent}● ${bold(title)}`;
+    const title = this.label?.summary || this.narr || [verbOf(this.name, this.label), this.target].filter(Boolean).join(" ");
+    const header = `${lead}${callGlyph(this.state)} ${bold(title)}`;
     const lines = [truncateToWidth(header, width)];
-    if (argSummary) lines.push(truncateToWidth(`${indent}  ${dim(argSummary)}`, width));
-    if (this.narr) lines.unshift(truncateToWidth(`${indent}▸ ${dim(this.narr)}`, width));
+    if (argSummary) lines.push(truncateToWidth(`${cont}  ${dim(argSummary)}`, width));
     
     if (this.state === "running") return lines;
     if (compact) return lines;
     
     const resultSummary = toolResultSummary(this.name, this.args, this.out, this.state);
-    const resultPrefix = `${indent}  ⎿ `;
+    const resultPrefix = `${cont}${RAIL.result} `;
     const resultColor = this.state === "failed" || this.state === "denied" ? red : dim;
     lines.push(truncateToWidth(resultPrefix + resultColor(resultSummary), width));
     
@@ -466,10 +477,10 @@ export class ToolCard implements Component {
     if ((this.state === "failed" || this.view.expandTools) && this.out.trim()) {
       const outputLines = ocCleanToolOut(this.out).slice(0, 20);
       for (const l of outputLines) {
-        lines.push(truncateToWidth(indent + "    " + dim(l), width));
+        lines.push(truncateToWidth(cont + "  " + dim(l), width));
       }
       if (ocCleanToolOut(this.out).length > 20) {
-        lines.push(truncateToWidth(indent + "    " + dim(`… ${ocCleanToolOut(this.out).length - 20} more lines`), width));
+        lines.push(truncateToWidth(cont + "  " + dim(`… ${ocCleanToolOut(this.out).length - 20} more lines`), width));
       }
     }
     
@@ -488,31 +499,29 @@ export class ToolGroup implements Component {
   add(card: ToolCard) { this.cards.push(card); this.cacheKey = ""; }
   render(width: number): string[] {
     const cards = this.cards;
-    if (cards.length <= 1) return cards.flatMap((c) => c.render(width, false, TOOL_GUIDE));
+    if (cards.length <= 1) return cards.flatMap((c) => c.render(width, false, BRANCH.mid.lead, BRANCH.mid.cont));
     const key = `${width}|${this.view.expandTools ? 1 : 0}|${cards.length}|` +
       cards.map((c) => c.state + ":" + c.secs + ":" + c.out.length).join(",");
     if (key === this.cacheKey) return this.cacheLines;
     const expanded = this.view.expandTools;
     
-    // collapsed: the whole parallel run on one line, one status glyph per call, no guide or edge padding
+    // collapsed: each call gets its own row on the rail, the compact form (title + args, no result)
     if (!expanded) {
-      const parts = cards.map((c) => {
-        const title = c.label?.summary || [verbOf(c.name, c.label), c.target].filter(Boolean).join(" ");
-        const status = c.state === "running" ? dim("…") : c.state === "ok" ? green("✓") : red("✗");
-        return `● ${bold(title)} ${status}`;
-      });
-      const narrs = cards.filter((c) => c.narr).map((c) => truncateToWidth(`${TOOL_GUIDE}▸ ${dim(c.narr)}`, width));
-      const oneLine = [...narrs, truncateToWidth(parts.join("  "), width)];
+      const compactLines: string[] = [];
+      cards.forEach((c) => compactLines.push(...c.render(width, true, BRANCH.mid.lead, BRANCH.mid.cont)));
       this.cacheKey = key;
-      this.cacheLines = oneLine;
-      return oneLine;
+      this.cacheLines = compactLines;
+      return compactLines;
     }
     const lines: string[] = [];
     
     
     // expanded: show each card's full output
     lines.length = 0;
-    for (const c of cards) lines.push(...c.render(width, false, TOOL_GUIDE));
+    cards.forEach((c, i) => {
+      const b = BRANCH.mid; // the rail runs on past the group, so no └─ closes it
+      lines.push(...c.render(width, false, b.lead, b.cont));
+    });
     this.cacheKey = key;
     this.cacheLines = lines;
     return lines;
@@ -571,14 +580,16 @@ class StreamingReply implements Component {
 
   render(width: number): string[] {
     const out: string[] = [];
-    if (this.md && this.mdText.trim()) out.push(...this.md.render(width));
+    const rail = (l: string) => (l.trim() ? RAIL_LINE + l : RAIL_LINE.trimEnd());
+    const w = Math.max(1, width - visibleWidth(RAIL_LINE));
+    if (this.md && this.mdText.trim()) out.push(...this.md.render(w).map(rail));
     const tail = this.tailText.replace(/^\n+/, "");
     if (tail.trim()) {
       if (!this.tailLines || this.tailLines.width !== width || this.tailLines.text !== tail) {
-        this.tailLines = { width, text: tail, lines: new Text(tail, 0, 0).render(width) };
+        this.tailLines = { width, text: tail, lines: new Text(tail, 0, 0).render(Math.max(1, width - visibleWidth(RAIL_LINE))) };
       }
-      if (out.length) out.push("");
-      out.push(...this.tailLines.lines);
+      if (out.length) out.push(RAIL_LINE.trimEnd());
+      out.push(...this.tailLines.lines.map(rail));
     }
     return out;
   }
@@ -640,7 +651,8 @@ export class ChatView extends Container {
   }
 
   private ensureGap(role: Role) {
-    if (this.lastRole && this.lastRole !== role) this.addChild(new Spacer(1));
+    // the rail keeps running between turns instead of leaving a blank gap
+    if (this.lastRole && this.lastRole !== role) this.addChild(new Text(dim(" " + RAIL.line), 0, 0));
     this.lastRole = role;
   }
 
@@ -657,7 +669,7 @@ export class ChatView extends Container {
     this.openGroup = null;
     this.ensureGap("user");
     this.transcript.push({ role: "user", text });
-    this.addChild(new Hang(new Markdown(text, 0, 0, markdownTheme), USER_ICON, "  ", userTint));
+    this.addChild(new Hang(new Markdown(text, 0, 0, markdownTheme), USER_NODE, RAIL_LINE, userTint));
   }
 
   // a local shell command, shown as a tool call so it matches the rest of the transcript
@@ -738,6 +750,7 @@ export class ChatView extends Container {
       this.openGroup = null;
       this.md = new StreamingReply();
       this.md.setText(replyText(this.mdText));
+      // replies hang off the rail under their prompt node
       this.addChild(this.md);
     }
     return this.md;

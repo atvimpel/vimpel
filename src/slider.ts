@@ -3,7 +3,8 @@ import {
   type SelectItem,
 } from "@earendil-works/pi-tui";
 import type { Overlay } from "./composer.ts";
-import { titleLine, hintLine, cyan, bold, dim, MARK_ON, MARK_OFF } from "./style.ts";
+import { cyan, bold, dim } from "./style.ts";
+import { RAIL } from "./layout.ts";
 
 export type SlideMode = "full" | "fast";
 export const MOTION: SlideMode = "full";
@@ -190,26 +191,28 @@ export class EffortSlider implements Overlay {
     if (width < WIDE_MIN_W) return this.renderList(width);
     const level = this.level;
     const out: string[] = [];
+    out.push(truncateToWidth(` ${RAIL.start} ${dim("effort")}`, width));
     out.push(truncateToWidth(this.levelAbove(), width));
-    out.push(truncateToWidth(this.ticksRow(), width));
     out.push(truncateToWidth(this.ruleRow(), width));
     out.push(truncateToWidth(this.labelRow(), width));
-    out.push(truncateToWidth(dim(this.subs[level] ?? ""), width));
-    out.push(hintLine(["←→ step", "enter set", "esc close"], width));
+    out.push(truncateToWidth(` ${RAIL.line}  ${dim(this.subs[level] ?? "")}`, width));
+    out.push(truncateToWidth(` ${RAIL.last} ${dim("←→ step · enter set · esc close")}`, width));
     return out;
   }
 
   // narrow terminals: a stock list, one row per level, with a tick on the saved level
   private renderList(width: number): string[] {
     const out: string[] = [];
-    out.push(titleLine("effort", `${this.level + 1}/${this.count}`, width));
+    out.push(truncateToWidth(` ${RAIL.start} ${dim(`effort  ${this.level + 1}/${this.count}`)}`, width));
     this.labels.forEach((name, i) => {
-      const mark = i === this.level ? MARK_ON : MARK_OFF;
+      const sel = i === this.level;
+      const lead = sel ? cyan(RAIL.node + "─") : dim(RAIL.branch);
+      const glyph = sel ? cyan(RAIL.nodeNow) : dim(RAIL.nodeOpen);
       const tick = i === this.official ? cyan(" ✓") : "";
-      out.push(truncateToWidth(mark + this.styleLabel(name, i) + tick, width));
+      out.push(truncateToWidth(` ${lead} ${glyph} ${this.styleLabel(name, i)}${tick}`, width));
     });
-    out.push(truncateToWidth(dim(this.subs[this.level] ?? ""), width));
-    out.push(hintLine(["↑↓ step", "enter set", "esc close"], width));
+    out.push(truncateToWidth(` ${RAIL.line}  ${dim(this.subs[this.level] ?? "")}`, width));
+    out.push(truncateToWidth(` ${RAIL.last} ${dim("↑↓ step · enter set · esc close")}`, width));
     return out;
   }
 
@@ -220,26 +223,15 @@ export class EffortSlider implements Overlay {
     return " ".repeat(start) + word;
   }
 
-  private ticksRow(): string {
-    const first = STOPS[0];
-    const last = STOPS[STOPS.length - 1];
-    let s = "";
-    for (let c = 0; c < SCALE_W; c++) {
-      if (STOPS.includes(c)) s += dim("┃");
-      else if (c >= first && c <= last && (c - first) % 14 === 7) s += dim("·");
-      else s += " ";
-    }
-    return s;
-  }
-
   private ruleRow(): string {
     const first = STOPS[0];
     const last = STOPS[STOPS.length - 1];
     const needle = STOPS[this.level];
     let s = "";
+    // the track is a row of nodes: the current level is the filled one, the rest hollow
     for (let c = 0; c < SCALE_W; c++) {
-      if (c === needle) s += bold(cyan("▼"));
-      else if (STOPS.includes(c)) s += dim("┼");
+      if (c === needle) s += cyan(RAIL.nodeNow);
+      else if (STOPS.includes(c)) s += dim(RAIL.nodeOpen);
       else if (c >= first && c <= last) s += dim("─");
       else s += " ";
     }

@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { titleLine, hintLine, cyan, bold, dim } from "./style.ts";
+import { RAIL, railRow } from "./layout.ts";
 
 const sgr = (open: number, close: number) => (t: string) => `\x1b[${open}m${t}\x1b[${close}m`;
 const dimC = dim, boldC = bold, cyanC = cyan, yellowC = sgr(33, 39), redC = sgr(31, 39);
@@ -253,20 +254,18 @@ export function createUsageStore(filePath: string | null) {
     return lines.join("\n");
   }
 
+  // the usage panel on the rail: a section, one child per limit with its detail hanging under it,
+  // then the settings. the label column is the same for every row so the meters line up
   function panel(currentSid: string): Component {
     return {
       render(width: number): string[] {
         const u = getUsage(currentSid);
-        const W = Math.max(44, Math.min(60, width));
-        if (u.tier.off) {
-          return [titleLine("usage", "off", W), truncateToWidth(dimC("no limits shown · /tier brings them back"), W), hintLine(["[esc] close"], W)];
-        }
+        const w = Math.max(44, width);
+        const cut = (t: string) => truncateToWidth(t, w);
         const LABEL = 10;
         const PCT = 5;
-        const barW = Math.max(8, W - LABEL - 2 - PCT);
+        const barW = Math.max(8, w - 4 - LABEL - 1 - PCT - 2);
         const tone = (pct: number) => (pct >= 1 ? redC : pct >= 0.6 ? yellowC : cyanC);
-
-        const row = (text: string) => truncateToWidth(text, W);
         const meter = (pct: number) => {
           const filled = Math.round(Math.max(0, Math.min(1, pct)) * barW);
           return tone(pct)("━".repeat(filled)) + dimC("─".repeat(barW - filled));
@@ -275,10 +274,20 @@ export function createUsageStore(filePath: string | null) {
           const p = (Math.round(pct * 100) + "%").padStart(PCT);
           return pct >= 1 ? redC(boldC(p)) : tone(pct)(p);
         };
-        const meterRow = (label: string, pct: number) =>
-          row(boldC(label.padEnd(LABEL)) + meter(pct) + "  " + pctCell(pct));
-        const tailRow = (text: string) => row(" ".repeat(LABEL) + text);
-        const overOr = (pct: number, text: string) => (pct > 1 ? redC("over your limit, still going") : dimC(text));
+        // a limit row: label, meter, percentage, all on the child grid
+        const limit = (label: string, pct: number) =>
+          cut(railRow(RAIL.branch, boldC(label.padEnd(LABEL)) + meter(pct) + " " + pctCell(pct)));
+        // detail under a limit, on the same column as its meter
+        const detail = (text: string) => cut(railRow(RAIL.line, " ".repeat(LABEL) + text));
+        const note = (pct: number, text: string) => (pct > 1 ? redC("over your limit, still going") : dimC(text));
+
+        if (u.tier.off) {
+          return [
+            cut(` ${RAIL.start} ${boldC("usage")} ${dimC("off")}`),
+            cut(railRow(RAIL.line, dimC("no limits shown · /tier brings them back"))),
+            cut(railRow(RAIL.branch, dimC("esc close"))),
+          ];
+        }
 
         const five = u.five, week = u.week, sess = u.session;
         const fiveTxt = five.resetsIn == null ? "window is empty" : `oldest drops off in ${fmtDur(five.resetsIn)}`;
@@ -295,19 +304,23 @@ export function createUsageStore(filePath: string | null) {
         const timeTxt = lastReplyMs > 0 ? `last reply ${(lastReplyMs / 1000).toFixed(0)}s` : "no reply yet";
 
         const out: string[] = [];
-        out.push(titleLine("usage", `${u.tier.name} · across models and sessions`, W));
-        out.push(meterRow("5-hour", five.pct));
-        out.push(tailRow(overOr(five.pct, fiveTxt)));
-        out.push(row(""));
-        out.push(meterRow("week", week.pct));
-        out.push(tailRow(overOr(week.pct, weekTxt)));
-        out.push(row(""));
-        out.push(meterRow("this chat", sess.pct));
-        out.push(tailRow(overOr(sess.pct, `context ${Math.round(sess.ctxPct * 100)}% full · ${otherTxt}`)));
-        out.push(row(""));
-        out.push(row(dimC(thinkTxt + " · " + winTxt)));
-        out.push(row(dimC(rateTxt + " · " + timeTxt)));
-        out.push(hintLine(["/reset-limit to zero them", "[esc] close"], W));
+        // the section starts on the rail: the tier is the title, the scope sits at the right edge
+        const head = `${boldC("usage")} ${dimC("· " + u.tier.name)}`;
+        const scope = dimC("across models and sessions");
+        const gap = Math.max(1, w - 3 - visibleWidth(head) - visibleWidth(scope));
+        out.push(cut(` ${RAIL.start} ${head}${" ".repeat(gap)}${scope}`));
+
+        out.push(limit("5-hour", five.pct));
+        out.push(detail(note(five.pct, fiveTxt)));
+        out.push(limit("week", week.pct));
+        out.push(detail(note(week.pct, weekTxt)));
+        out.push(limit("this chat", sess.pct));
+        out.push(detail(note(sess.pct, `context ${Math.round(sess.ctxPct * 100)}% full · ${otherTxt}`)));
+
+        out.push(cut(railRow(RAIL.line, "")));
+        out.push(cut(railRow(RAIL.branch, dimC(thinkTxt + " · " + winTxt))));
+        out.push(cut(railRow(RAIL.branch, dimC(rateTxt + " · " + timeTxt))));
+        out.push(cut(railRow(RAIL.branch, dimC("/reset-limit to zero them · esc close"))));
         return out;
       },
       invalidate() {},

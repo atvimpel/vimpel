@@ -6,6 +6,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { menuTone, type Overlay } from "./composer.ts";
 import { titleLine, hintLine, cyan, dim } from "./style.ts";
+import { darkPalette, terminalInk } from "./theme.ts";
+import { RAIL, railRow } from "./layout.ts";
 
 const ROWS = 5;
 
@@ -17,7 +19,7 @@ const oneLine = (s: string | undefined): string | undefined =>
 const clean = (items: SelectItem[]): SelectItem[] =>
   items.map((i) => ({ ...i, label: oneLine(i.label) ?? "", description: oneLine(i.description) }));
 
-const red = (s: string) => `\x1b[31m${s}\x1b[39m`;
+const red = terminalInk(darkPalette().error);
 const band = (s: string) => `\x1b[48;5;236m${s}\x1b[49m`;
 
 const fill = (s: string, width: number) => s + " ".repeat(Math.max(0, width - visibleWidth(s)));
@@ -28,6 +30,8 @@ export class Picker implements Overlay {
 
   private title: string;
   private items: SelectItem[];
+  private flat: boolean;
+  private currentValue?: string;
   loading = false;
   error = "";
   private filter = "";
@@ -35,9 +39,11 @@ export class Picker implements Overlay {
   private lastArrow = 0;
   private streak = 0;
 
-  constructor(title: string, items: SelectItem[]) {
+  constructor(title: string, items: SelectItem[], opts: { flat?: boolean; currentValue?: string } = {}) {
     this.title = title;
     this.items = clean(items);
+    this.flat = !!opts.flat;
+    this.currentValue = opts.currentValue;
   }
 
   setItems(items: SelectItem[]) {
@@ -84,6 +90,51 @@ export class Picker implements Overlay {
   }
 
   render(width: number): string[] {
+    return this.flat ? this.renderFlat(width) : this.renderCompass(width);
+  }
+
+  // minimal chrome: the rail runs down through the picker, every row is a branch
+  // on it, the selected one is the filled node, and the footer keeps the rail going
+  // to the composer (│, not └─). a muted tag per item, "current" called out on
+  // whichever value matches, and an overflow count instead of scrolling
+  private renderFlat(width: number): string[] {
+    const w = Math.max(1, width);
+    const list = this.matches();
+    const n = list.length;
+    const sel = n ? Math.min(this.index, n - 1) : 0;
+    const out: string[] = [];
+
+    // the picker is a section on the rail: its title opens it, the filter and rows hang off it
+    out.push(truncateToWidth(` ${RAIL.start} ${dim(this.title)}`, w));
+    if (this.filter) out.push(truncateToWidth(railRow(RAIL.line, cyan("/ ") + this.filter + cyan("▏")), w));
+    const status = this.error ? red(this.error) : this.loading ? dim("loading…") : !n ? dim("no matches") : "";
+    if (status) out.push(truncateToWidth(railRow(RAIL.line, " " + status), w));
+
+    const start = Math.max(0, Math.min(sel - Math.floor(ROWS / 2), n - ROWS));
+    const end = Math.min(n, start + ROWS);
+    const labelW = n ? Math.min(24, Math.max(...list.slice(start, end).map((i) => visibleWidth(i.label)))) : 0;
+
+    for (let i = start; i < end; i++) {
+      const it = list[i];
+      const d = Math.abs(i - sel);
+      // every row is a branch on the rail; the selected one is the filled node, the rest hollow
+      const glyph = i === sel ? menuTone(0, RAIL.nodeNow) : dim(RAIL.nodeOpen);
+      const labelText = truncateToWidth(it.label, labelW);
+      const label = menuTone(d, labelText);
+      const pad = " ".repeat(Math.max(0, labelW - visibleWidth(labelText)));
+      const current = this.currentValue && it.value === this.currentValue ? dim("   current") : "";
+      const tagW = Math.max(0, w - 4 - labelW - 2 - visibleWidth(current));
+      const tag = it.description ? "  " + dim(truncateToWidth(it.description, tagW)) : "";
+      out.push(truncateToWidth(railRow(RAIL.branch, `${glyph} ${label}${pad}${tag}${current}`), w));
+    }
+    if (end < n) out.push(truncateToWidth(railRow(RAIL.line, dim(`⌄ ${n - end} more`)), w));
+
+    const hint = this.filter ? ["↑↓ move", "enter pick", "esc close"] : ["/ to filter", "↑↓ move", "enter pick", "esc close"];
+    out.push(truncateToWidth(railRow(RAIL.line, dim(hint.join(" · "))), w));
+    return out;
+  }
+
+  private renderCompass(width: number): string[] {
     const w = Math.max(1, width);
     const list = this.matches();
     const n = list.length;
@@ -133,8 +184,12 @@ export function openPicker(opts: {
   above: { setOverlay(o: Overlay | null): void };
   onPick: (item: SelectItem) => void;
   onClose: () => void;
+  // flat: minimal-chrome dropdown style (no title bar, footer rule) — used for the model picker.
+  // currentValue: which item.value to label "current" in that style.
+  flat?: boolean;
+  currentValue?: string;
 }) {
-  const picker = new Picker(opts.title, opts.items ?? []);
+  const picker = new Picker(opts.title, opts.items ?? [], { flat: opts.flat, currentValue: opts.currentValue });
   picker.loading = opts.items === undefined;
   let open = true;
   openCount++;
@@ -172,4 +227,3 @@ export function openPicker(opts: {
     close,
   };
 }
-

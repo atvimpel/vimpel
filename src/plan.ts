@@ -1,5 +1,7 @@
 import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
-import { hintLine, cyan, MARK_ON, MARK_OFF } from "./style.ts";
+import { hintLine, cyan } from "./style.ts";
+import { darkPalette, terminalInk } from "./theme.ts";
+import { RAIL, RAIL_CHILD, node, railRow } from "./layout.ts";
 
 export interface PlanState {
   steps: string[];
@@ -33,8 +35,8 @@ function clampCur(c: number, n: number): number {
 }
 
 const sgr = (open: number, close: number) => (s: string) => `\x1b[${open}m${s}\x1b[${close}m`;
-const green = sgr(32, 39), red = sgr(31, 39);
-const bold = sgr(1, 22), dim = sgr(2, 22);
+const green = terminalInk(darkPalette().success), red = terminalInk(darkPalette().error);
+const bold2 = sgr(1, 22), dim = sgr(2, 22);
 
 const BASE = process.env.OC_URL || "http://127.0.0.1:8800";
 
@@ -74,36 +76,34 @@ export class PlanBar implements Component {
     const blocked = p.status === "blocked";
     const l = done ? n : clampCur(p.current, n);
 
-    const dot = done ? green("●") : blocked ? red("●") : l ? cyan("●") : dim("○");
+    const now = done ? "All steps done" : blocked ? "Progress blocked" : l ? p.steps[l - 1] : "Not started";
+    const chev = cyan(this.open ? "▾" : "▸");
+
+    // closed: one line on the rail, no bar: just where things stand
+    if (!this.open) return [truncateToWidth(railRow(RAIL.branch, `${chev} ${bold2(now)}  ${dim(`(${l}/${n})`)}`), width)];
+
+    const dot = done ? green(RAIL.node) : blocked ? red(RAIL.node) : l ? cyan(RAIL.nodeNow) : dim(RAIL.nodeOpen);
     const label = done ? "Progress complete" : blocked ? "Progress blocked" : "Progress";
-    const now = done ? "All steps done" : l ? p.steps[l - 1] : "Not started";
-    const chev = this.open ? "▾" : "▸";
-    const head = `${dot} ${dim(label)}  ${bold(now)}  ${dim(`${l}/${n}`)}  ${dim(chev)}`;
+    const head = railRow(RAIL.branch, `${chev} ${dot} ${dim(label)}  ${bold2(now)}  ${dim(`${l}/${n}`)}`);
 
-    const avail = Math.max(4, width - 4);
-    let track = "";
-    for (let c = 0; c < avail; c++) {
-      const i = Math.min(n - 1, Math.floor((c * n) / avail));
-      const cls = stepClass(p, i);
-      track += cls === "done" ? green("━") : cls === "now" ? cyan("━") : dim("─");
-    }
+    const lines = [truncateToWidth(head, width)];
 
-    if (!this.open) return [truncateToWidth(head, width)];
-    const lines = [truncateToWidth(head, width), truncateToWidth(track, width)];
-
+    // each step is a node on the rail: filled when done, current when it's in hand, hollow when upcoming
     p.steps.forEach((text, i) => {
       const cls = stepClass(p, i);
-      const marker = cls === "now" ? MARK_ON : MARK_OFF;
-      const badge = cls === "done" ? green("✓") : " ";
-      const body = cls === "done" ? dim(text) : cls === "now" ? bold(cyan(text)) : text;
+      const glyph = cls === "done" ? green(node("done")) : cls === "now" ? cyan(node("now")) : dim(node("todo"));
+      const body = cls === "done" ? dim(text) : cls === "now" ? bold2(cyan(text)) : text;
       const num = dim(String(i + 1).padStart(2) + ".");
-      lines.push(truncateToWidth(`${marker}${badge} ${num} ${body}`, width));
+      lines.push(truncateToWidth(`${RAIL_CHILD}${glyph} ${num} ${body}`, width));
     });
-    if (p.note) lines.push(truncateToWidth(dim(`    ${p.note}`), width));
-    lines.push(hintLine(["/plan next", "edit", "clear"], width));
+    if (p.note) lines.push(truncateToWidth(RAIL_CHILD + dim(p.note), width));
+    lines.push(truncateToWidth(railRow(RAIL.line, hintLine(["/plan next", "edit", "clear"], width)), width));
     return lines;
   }
 
   invalidate() {}
 }
 
+function visibleLen(s: string): number {
+  return s.replace(/\x1b\[[0-9;]*m/g, "").length;
+}

@@ -63,7 +63,7 @@ export const CFG = {
   receiptLegend: true,
   receiptVia: "auto" as "auto" | "always" | "never",
   glyphPack: (process.env.OC_GLYPH_PACK as string) || "blocks",
-  loaderFrames: ["|", "/", "-", "\\"] as string[],
+  loaderFrames: ["◐", "◓", "◑", "◒"] as string[],
   sparkGlyphs: "pack" as string,
   diffSplitMin: 140,
   inlineDiff: "auto" as "auto" | true | false,
