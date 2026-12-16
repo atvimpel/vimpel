@@ -212,9 +212,9 @@ the `models` array in config.json takes priority when present.
 
 ![autocompletion](screenshots/atautocompletion.png)
 
-### model picker
+### normal picker
 
-![model picker](screenshots/picker.png)
+![normal picker](screenshots/picker.png)
 
 ### thinking slider
 
