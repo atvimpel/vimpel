@@ -18,6 +18,7 @@ is still read once at startup so old installs migrate instead of losing
 history — see core/workspace.py.
 """
 import json, os, re, shutil, time
+from backend import agents as AG
 
 # ---- project paths ---------------------------------------------------------
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -142,25 +143,38 @@ def _safe_sid(sid):
     return re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:64]
 
 
-def workspace_dir(sid):
-    """Absolute path of a chat's workspace folder."""
+def legacy_chat_dir(sid):
+    """The folder a conversation had before it was bound to an agent."""
     return os.path.join(WS_ROOT, _safe_sid(sid))
 
 
+def chat_dir(sid):
+    """The conversation's own folder: transcript, attachments, library. Once the conversation
+    has an agent this is ~/agents/<agent>/.sessions/<id>/; before that it is the data folder."""
+    return AG.session_dir_for(sid) or legacy_chat_dir(sid)
+
+
+def workspace_dir(sid):
+    """The folder the chat works in. For a chat bound to an agent that is the agent's folder
+    in ~/agents; otherwise it is the chat's own folder."""
+    agent_ws = AG.workspace_for(sid) if sid else None
+    return agent_ws or chat_dir(sid)
+
+
 def ws_session_path(sid):
-    return os.path.join(workspace_dir(sid), "session.json")
+    return os.path.join(chat_dir(sid), "session.json")
 
 
 def ws_artifacts_dir(sid):
-    return os.path.join(workspace_dir(sid), "artifacts")
+    return os.path.join(chat_dir(sid), "artifacts")
 
 
 def ws_attachments_dir(sid):
-    return os.path.join(workspace_dir(sid), "attachments")
+    return os.path.join(chat_dir(sid), "attachments")
 
 
 def ws_library_dir(sid):
-    return os.path.join(workspace_dir(sid), "library")
+    return os.path.join(chat_dir(sid), "library")
 
 
 _ENSURED_WS = set()
@@ -172,10 +186,15 @@ def ensure_workspace(sid):
     exists. If the dir was deleted, isdir check falls through to makedirs.
     """
     d = workspace_dir(sid)
-    if sid in _ENSURED_WS and os.path.isdir(d):
+    chat = chat_dir(sid)
+    if sid in _ENSURED_WS and os.path.isdir(chat) and os.path.isdir(d):
         return d
-    for sub in ("", "attachments", "library"):
-        os.makedirs(os.path.join(d, sub) if sub else d, exist_ok=True)
+    # the chat's bookkeeping always lives in its own folder; the working folder is only created
+    # here when it is not an agent's folder (an agent's folder is made by agents.create_agent)
+    os.makedirs(chat, exist_ok=True)
+    for sub in ("attachments", "library"):
+        os.makedirs(os.path.join(chat, sub), exist_ok=True)
+    os.makedirs(d, exist_ok=True)
     _ENSURED_WS.add(sid)
     return d
 

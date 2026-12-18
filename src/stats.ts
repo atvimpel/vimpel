@@ -91,7 +91,7 @@ export function renderStats(weeks = 12, now = new Date()): string[] {
 
   const labels = ["Mon", "   ", "Wed", "   ", "Fri", "   ", "Sun"];
   const lines: string[] = [];
-  lines.push(`  last ${weeks} weeks · tokens per day`);
+  lines.push(`  last ${weeks} weeks · tokens per day, look at that grid`);
   for (let r = 0; r < 7; r++) {
     let row = `  ${labels[r]} `;
     for (let w = 0; w < weeks; w++) {

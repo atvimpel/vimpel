@@ -2,32 +2,42 @@ import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Suggestion } from "./composer.ts";
 
+// every command here is handled in index.ts, and every handled command is here
+// (aliases like /quit, /cancel and /auto work but aren't listed, so the menu stays short)
 export const SLASH: Suggestion[] = [
-  { label: "new", value: "/new", description: "start a new chat" },
-  { label: "btw", value: "/btw", description: "ask a separate question outside this chat" },
-  { label: "cmd", value: "/cmd", description: "run a local shell command, output shown here" },
-  { label: "stats", value: "/stats", description: "prompts and tokens per day, as a contribution grid" },
-  { label: "again", value: "/again", description: "retry the last prompt, e.g. after an error" },
-  { label: "history", value: "/history", description: "pick a past prompt to edit and resend" },
-  { label: "incognito", value: "/incognito", description: "start a chat that isn't listed or kept in prompt history" },
-  { label: "plan", value: "/plan", description: "show or fold the plan" },
-  { label: "permissions", value: "/permissions", description: "manual or auto permission mode" },
-  { label: "stop", value: "/stop", description: "stop the running reply" },
-  { label: "cancel", value: "/cancel", description: "stop the running reply" },
-  { label: "queue", value: "/queue", description: "clear queued messages" },
-  { label: "sessions", value: "/sessions", description: "open a saved chat" },
-  { label: "model", value: "/model", description: "pick the model for the next reply" },
-  { label: "effort", value: "/effort", description: "set reasoning effort" },
-  { label: "thinking", value: "/thinking", description: "show or hide reasoning" },
-  { label: "tools", value: "/tools", description: "expand or collapse tool output" },
-  { label: "copy", value: "/copy", description: "copy last code block" },
-  { label: "copy-reply", value: "/copy-reply", description: "copy last reply" },
-  { label: "ctx", value: "/ctx", description: "show context overlay" },
-  { label: "usage", value: "/usage", description: "show the usage limits" },
-  { label: "reset-limit", value: "/reset-limit", description: "zero the usage counters" },
-  { label: "find", value: "/find", description: "search the transcript" },
-  { label: "help", value: "/help", description: "show slash command help" },
-  { label: "exit", value: "/exit", description: "quit" },
+  // chats
+  { label: "new", value: "/new", description: "fresh chat, fresh start!" },
+  { label: "incognito", value: "/incognito", description: "a secret chat, not saved anywhere, shh" },
+  { label: "sessions", value: "/sessions", description: "dig up an old chat" },
+  { label: "history", value: "/history", description: "pick an old prompt, tweak it, send it again" },
+  { label: "find", value: "/find", description: "hunt for <text> in this chat" },
+  // running a reply
+  { label: "again", value: "/again", description: "say the last thing again" },
+  { label: "stop", value: "/stop", description: "hit the brakes on this reply" },
+  { label: "queue", value: "/queue", description: "see or clear what's waiting its turn" },
+  { label: "aside", value: "/aside", description: "quick side question, won't clutter this chat" },
+  { label: "shell", value: "/shell", description: "run a shell command here, show me the output" },
+  // model and thinking
+  { label: "model", value: "/model", description: "pick who answers next" },
+  { label: "agent", value: "/agent", description: "start a chat with an agent: /agent <name>, /agent new <name>, /agent default <name>" },
+  { label: "tuning", value: "/tuning", description: "how hard i think, and how fast i go" },
+  { label: "thinking", value: "/thinking", description: "show or hide my brain noises" },
+  { label: "plan", value: "/plan", description: "the plan, or: next, finish, edit, clear" },
+  { label: "approvals", value: "/approvals", description: "ask before each tool runs, or just let it rip" },
+  // view
+  { label: "output", value: "/output", description: "expand or squish tool output" },
+  { label: "scroll", value: "/scroll", description: "toggle the terminal's native scrolling" },
+  { label: "copy", value: "/copy", description: "grab the last code block" },
+  { label: "copy-reply", value: "/copy-reply", description: "grab my last reply" },
+  { label: "context", value: "/context", description: "what's stuffed in my context window" },
+  { label: "stats", value: "/stats", description: "tokens and prompts per day, look at us go" },
+  // usage
+  { label: "insights", value: "/insights", description: "usage limits: 5-hour window, the week, this chat" },
+  { label: "level", value: "/level", description: "how much insight to show: glance, steady, deep, full, off" },
+  { label: "reset-insights", value: "/reset-insights", description: "wipe insights for 5h, week, session, or all" },
+  // app
+  { label: "help", value: "/help", description: "what i can do, the full list" },
+  { label: "exit", value: "/exit", description: "bye for now, vimpel out" },
 ];
 
 export function slashSuggest(token: string, start: number): Suggestion[] {

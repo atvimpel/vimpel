@@ -6,7 +6,10 @@ import {
   type Component,
   type SelectItem,
 } from "@earendil-works/pi-tui";
-import { railGap } from "./layout.ts";
+import { RAIL, railGap } from "./layout.ts";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { ContextOverlay } from "./context-overlay.ts";
 import { ChatView, parseGitStatus, pushPromptHistory } from "./chat.ts";
 import { streamChat, streamBus, postStop, waitForStop, newSid, listModels, listSessions, loadSession, getConfig, getContext, postConfig, postChatSettings, postQueue, injectQueue, getQueue, clearQueue, modelLabelFromList, type ModelList, type SessionRow, type ChatEvent, type QueueRow } from "./client.ts";
@@ -17,7 +20,7 @@ import { clampEffort, effortName, effortSettings, effortPickerItems, parseEffort
 import { ChatBarChips, QueueBar, chatBarBorderColor, chatBarShortIds, type ChatBarSeg } from "./chatbar.ts";
 import { Composer, normalizeKey } from "./composer.ts";
 import { suggestFor } from "./suggest.ts";
-import { EffortSlider } from "./slider.ts";
+import { EffortBoltPanel, chargedAt } from "./slider.ts";
 import { Questionnaire, parseAsk, type AskQuestion } from "./questionnaire.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { ocAwayDigest, ocSeenRead, ocSeenWrite } from "./receipt.ts";
@@ -49,9 +52,17 @@ const EXIT_TEXTS = [
 ];
 const pickRandom = <T>(xs: T[]): T => xs[Math.floor(Math.random() * xs.length)];
 
+// the window title: the app name, the chat it's showing, and a dot while a reply is running
+let titleChat = "";
 function setTitle(title: string) {
   if (!CFG.terminalTitle) return;
   process.stdout.write(`\x1b]0;${title}\x07`);
+}
+function refreshTitle() {
+  const name = CFG.brand || "vimpel";
+  const chat = titleChat.replace(/\s+/g, " ").trim();
+  const dot = busy ? "● " : "";
+  setTitle(chat ? `${dot}${chat} — ${name}` : `${dot}${name}`);
 }
 function copyOSC52(text: string) {
   const b64 = Buffer.from(text, "utf8").toString("base64");
@@ -71,6 +82,9 @@ const chatBarState = {
     const segs: ChatBarSeg[] = [];
     // while a run is going, its state is shown only in the rule above the composer
     if (!chatBarBusy && lastDone && lastDone.bits) segs.push({ p: 0, t: `${lastDone.isError ? "✗" : "✓"} ${lastDone.bits}`, k: lastDone.isError ? "red" : "dim" });
+    if (agent && agent !== DEFAULT_AGENT) segs.push({ p: 2.7, t: `agent ${agent}`, k: "dim" });
+    const boltText = boltSegText();
+    if (boltText) segs.push({ p: 1.5, t: boltText, k: "bolt" });
     segs.push({ p: 2, t: thinkSegText(), k: "dim" });
     if (CFG.vimStatusClock !== false) segs.push({ p: 0, t: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), k: "dim" });
     if (incognito) segs.push({ p: 3, t: "incognito", k: "session" });
@@ -129,10 +143,10 @@ class OcScrollableChat implements Component {
   render(width: number): string[] {
     const lines = view.render(width);
     const h = ocAvailableRows(width);
-    // always hand back exactly h rows: a short transcript is padded above, so the
-    // bottom components stay pinned to the bottom edge instead of floating up
-    // a short transcript sits directly above the composer: blank space goes above it
-    const fill = (rows: string[]) => (rows.length >= h ? rows : [...Array(h - rows.length).fill(""), ...rows]);
+    // hand back at most h rows; the bottom components follow the transcript
+    // no padding: a short transcript starts at the top of the screen and the composer follows
+    // its last line down, the way a log grows, instead of sitting at the bottom edge
+    const fill = (rows: string[]) => rows;
     // the scroll position never goes past the last full page, so a slice is only ever short
     // when the whole transcript is shorter than the viewport
     const maxTop = Math.max(0, lines.length - h);
@@ -324,8 +338,77 @@ function openPendingAsk(): void {
 
 let effort: EffortLevel = 0;
 let effortLoaded = false;
+// bolt: how fast replies come. off is the normal pace; on skips visible thinking and keeps
+// answers short; ultra is the fastest, with the shortest answers. Sent with every prompt.
+type Bolt = "off" | "on" | "ultra";
+let bolt: Bolt = "off";
+// the agent this chat is bound to ("" for none). Agents live in ~/agents, one folder each.
+// every conversation starts with the default agent; another agent is picked by starting a new chat with it.
+// the default is AGENT_DEFAULT if set, else the one saved by /agent default, else "default"
+const AGENTS_ROOT = process.env.AGENTS_ROOT || join(homedir(), "agents");
+const DATA_DIR = process.env.VIMPEL_DATA_DIR || process.env.PCCHAT_DATA || process.env.PCCHAT_DIR || join(homedir(), ".pcchat");
+const DEFAULT_FILE = join(DATA_DIR, "default_agent");
+function readDefaultAgent(): string {
+  const env = (process.env.AGENT_DEFAULT || "").trim();
+  if (env) return env;
+  try {
+    const saved = readFileSync(DEFAULT_FILE, "utf8").trim();
+    if (saved) return saved;
+  } catch {}
+  return "default";
+}
+let DEFAULT_AGENT = readDefaultAgent();
+let agent = DEFAULT_AGENT;
+const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+// the three files every .soul folder expects: identity.md, personality.md, user.md
+const STARTER_SOUL: Record<string, string> = {
+  "identity.md": "# Identity\n\nWho this agent is, in a few lines: its name, its role, and who it works for.\n",
+  "personality.md": "# Personality\n\nHow it should act: tone, how much to explain, when to ask before acting, and what it will not do.\n",
+  "user.md": "# User\n\nWho it is working with: their preferences, their context, and how they like to be addressed.\n",
+};
+
+// every agent: a folder in ~/agents that has a .soul folder
+function listAgents(): string[] {
+  try {
+    return readdirSync(AGENTS_ROOT).filter((n) => AGENT_NAME.test(n) && existsSync(join(AGENTS_ROOT, n, ".soul")) && statSync(join(AGENTS_ROOT, n, ".soul")).isDirectory()).sort();
+  } catch {
+    return [];
+  }
+}
+
+// makes ~/agents/<name>/.soul with starter files; refuses to overwrite an existing agent
+function createAgent(name: string): string | null {
+  const n = name.trim().toLowerCase();
+  if (!AGENT_NAME.test(n)) return "agent names use lowercase letters, digits, '-' and '_' (max 40 characters)";
+  const soul = join(AGENTS_ROOT, n, ".soul");
+  if (existsSync(soul)) return `agent '${n}' already exists`;
+  mkdirSync(soul, { recursive: true });
+  for (const [file, body] of Object.entries(STARTER_SOUL)) writeFileSync(join(soul, file), body, "utf8");
+  return null;
+}
+
+// starts a new conversation with an agent. Conversations are separate: switching agent never
+// changes the chat you are in, it opens a fresh one that begins with the agent you picked.
+function startNewChat(name: string): void {
+  if (busy) return view.showToast("wait for the reply to finish before starting a new chat");
+  incognito = false;
+  agent = name || DEFAULT_AGENT;
+  sid = newSid(); view.setSessionId(sid);
+  view.reset(); view.setSessModel(modelLabel); view.setEffort(effortName(effort));
+  setPlan(null);
+  view.addSystem(ocGreeterBlock());
+  if (name && name !== DEFAULT_AGENT) view.showToast(`new chat with ${agent}`);
+  tui.requestRender();
+}
+const BOLTS: { id: Bolt; name: string; blurb: string }[] = [
+  { id: "off", name: "off", blurb: "the normal pace, with thinking when the effort level asks for it" },
+  { id: "on", name: "on", blurb: "no visible thinking, shorter answers, starts sooner" },
+  { id: "ultra", name: "ultra", blurb: "the fastest it goes: shortest answers, uses more of your budget" },
+];
 
 const stats = { start: Date.now(), tools: 0, failed: 0, ctxHits: 0 };
+// every error line reads the same way as the timeline's failed tool calls: ✗ what failed: why
+const fail = (what: string, e: unknown) => `${RAIL.fail} ${what}: ${e instanceof Error ? e.message : String(e)}`;
 let focused = true;
 
 
@@ -347,8 +430,8 @@ function thinkSegText(): string {
   const phase = (Date.now() / 900) % 1;
   return Array.from(word)
     .map((ch, k) => {
-      const i = Math.floor((((phase - k * 0.06) % 1) + 1) % 1 * ORANGE_RAMP.length);
-      return `\x1b[${ORANGE_RAMP[i]}m${ch}\x1b[39m`;
+      const [r, g, b] = chargedAt(phase - k * 0.06);
+      return `\x1b[38;2;${r};${g};${b}m${ch}\x1b[39m`;
     })
     .join("");
 }
@@ -370,7 +453,7 @@ function applyEffort(level: unknown, opts: { announce?: boolean; persist?: boole
     };
     postChatSettings(sid, settings).catch(() => {});
   }
-  if (opts.announce) view.showToast(`effort: ${effortSummary(effort)}`);
+  if (opts.announce) view.showToast(`thinking: ${effortSummary(effort)}`);
   tui.requestRender();
 }
 
@@ -403,10 +486,14 @@ async function loadModelFromServer(): Promise<void> {
 void loadModelFromServer();
 
 function chatSettingsForSend(): Record<string, unknown> | null {
-  if (!effortLoaded) return model ? { model } : null;
+  const base = { bolt, agent };
+  // the server binds a chat to its agent on the first prompt; later prompts just repeat it
+  if (!effortLoaded) return model ? { model, ...base } : base;
   return {
+    ...base,
     ...(model ? { model } : {}),
     ...effortSettings(effort),
+    bolt,
     show_thinking: view.showThinking,
     expand_tools: view.expandTools,
   };
@@ -457,15 +544,20 @@ function notifyInit() {
   try { process.stdout.write("\x1b[?1004h"); } catch {}
   process.once("exit", () => { try { if (process.stdout.isTTY) process.stdout.write("\x1b[?1004l"); } catch {} });
 }
+// the runs that have already notified, so a run only ever gets one notification
+const notifiedFor = new Set<string>();
 function notifyDone(ms: number, tools: number) {
   if (!CFG.notifyOnCompletion) return;
   if (!(ms >= (CFG.notifyAfterMs ?? 20000))) return;
   if (CFG.focusReporting && focused) return;
   const title = CFG.brand + " done";
   const body = ocDur(ms) + (tools ? " · " + tools + " tools" : "");
-  try { process.stdout.write("\x1b]9;" + title + " (" + body + ")\x07"); } catch {}
-  try { process.stdout.write("\x1b]777;notify;" + title + ";" + body + "\x07"); } catch {}
-  if (!process.env.SSH_CLIENT && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
+  // one notification per run: the terminal's own OSC 9 is the notification. OSC 777 is the same
+  // message in another dialect, so writing both made terminals show it twice. notify-send is only
+  // the fallback for a terminal we can't reach, so it doesn't stack on top of OSC 9 in a known terminal
+  const known = Boolean(process.env.TERM_PROGRAM || process.env.KITTY_WINDOW_ID || process.env.WT_SESSION);
+  if (process.stdout.isTTY) { try { process.stdout.write("\x1b]9;" + title + " (" + body + ")\x07"); } catch {} }
+  if (!known && !process.env.SSH_CLIENT && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
     try {
       const ch = spawn("notify-send", [title, body], { stdio: "ignore", detached: true });
       if (ch.unref) ch.unref();
@@ -489,7 +581,7 @@ function quit() {
   tui.stop();
   console.log(pickRandom(EXIT_TEXTS));
   if (Date.now() - stats.start > 3000) process.stdout.write(exitText());
-  setTitle("");
+  refreshTitle();
   process.exit(0);
 }
 
@@ -529,8 +621,8 @@ view.setSessModel(modelLabel);
 view.setEffort(effortName(effort));
 view.setSessionId(sid);
 view.addSystem(ocGreeterBlock());
-setTitle("tui · chat");
-view.onTitle = (title) => setTitle(`tui · ${title}`);
+refreshTitle();
+view.onTitle = (title) => { titleChat = title; refreshTitle(); };
 notifyInit();
 if (CFG.vimStatusClock !== false) setInterval(() => tui.requestRender(), 30000).unref?.();
 getConfig().then((c) => { view.status.setAuto(!!c.auto); tui.requestRender(); }).catch(() => {});
@@ -649,7 +741,8 @@ tui.addInputListener((raw) => {
   if (data === "\x03" || data === "\x04") quit();
   if (data === "\x1b" && planEditing) { planEditing = false; editor.setText(""); view.showToast("plan edit cancelled"); tui.requestRender(); return {}; }
   if (data === "\x1b" && editingPrompt !== null && !busy) { editingPrompt = null; editor.setText(""); view.showToast("edit cancelled"); tui.requestRender(); return {}; }
-  if (data === "\x1b" && busy && !editor.getText().startsWith("/")) stopActiveRun();
+  // esc closes an open menu first; it only stops the reply when nothing is open over the composer
+  if (data === "\x1b" && busy && !editor.overlayOpen && !editor.getText().startsWith("/")) stopActiveRun();
   if (data === "\x14") { view.toggleThinking(); tui.requestRender(true); }
   if (data === "\x0f") { view.toggleTools(); tui.requestRender(true); }
   if (data === "\x18") { view.toggleTools(); tui.requestRender(true); }
@@ -681,12 +774,10 @@ function copyLastReply() {
 }
 function showCtxOverlay() {
   const s = view.status;
-  const window = s.ctxWindow ?? 0;
-  const tokens = s.ctxTokens ?? 0;
   const overlay = new ContextOverlay({
     pct: s.ctxPct(),
-    tokens,
-    window,
+    tokens: s.ctxTokens ?? 0,
+    window: s.ctxWindow ?? 0,
     outTokens: s.outTokens || undefined,
     cost: view.sessCost ?? null,
     model: view.sessModel ?? null,
@@ -706,23 +797,36 @@ function openTier() {
   const current = usage.getTier().id;
   view.status.setMode("PICKER");
   openPicker({
-    tui, above: editor, title: "insights",
+    tui, above: editor, title: "level",
     flat: true,
     items: TIERS.map((t) => ({
       value: t.id,
       label: t.id === current ? `${t.name} · current` : t.name,
-      description: t.off ? t.blurb : `${t.blurb} · ${Math.round(t.five / 1e5) / 10}M / 5h`,
+      description: t.off
+        ? t.blurb
+        : `${t.blurb} · up to ${fmtM(t.five)} tokens / 5h, ${fmtM(t.week)} / week`,
     })),
     onClose: refocusEditor,
     onPick: (item) => {
       const t = TIERS.find((x) => x.id === item.value);
       if (!t) return;
       usage.setTier(t.id);
-      view.showToast(`plan: ${t.name}`);
+      view.showToast(t.off ? "insights hidden" : `insights level: ${t.name}`);
       tui.requestRender();
     },
   });
 }
+
+// /tier with a name sets the level directly, no picker
+function setTierByName(name: string) {
+  const t = TIERS.find((x) => x.id === name.toLowerCase() || x.name === name.toLowerCase());
+  if (!t) return view.addSystem(`usage: /level [${TIERS.map((x) => x.name).join("|")}]`);
+  usage.setTier(t.id);
+  view.showToast(t.off ? "insights hidden" : `insights level: ${t.name}`);
+  tui.requestRender();
+}
+
+const fmtM = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0).replace(/\.0$/, "") + "M" : Math.round(n / 1e3) + "k");
 
 function showUsageOverlay() {
   usage.setLive({ thinking: effort, window: view.status.ctxWindow ?? 0 });
@@ -796,6 +900,8 @@ function applyChatSettings(st?: Record<string, unknown>): void {
   if (!st) return;
   model = typeof st.model === "string" && st.model ? st.model : null;
   if (typeof st.thinking_level === "number") effort = clampEffort(st.thinking_level);
+  if (typeof st.bolt === "string" && BOLTS.some((x) => x.id === st.bolt)) bolt = st.bolt as Bolt;
+  if (typeof st.agent === "string" && st.agent) agent = st.agent;
   if (typeof st.show_thinking === "boolean") view.showThinking = st.show_thinking;
   if (typeof st.expand_tools === "boolean") view.expandTools = st.expand_tools;
   modelLabel = labelForSpec(model);
@@ -803,6 +909,12 @@ function applyChatSettings(st?: Record<string, unknown>): void {
 
 function replay(title: string, msgs: any[], opts: { quiet?: boolean; settings?: Record<string, unknown> } = {}) {
   view.reset();
+  if (!incognito) {
+    for (const m of msgs) {
+      const t = textOf(m);
+      if (m.role === "user" && t.trim() && !t.trim().startsWith("/")) pushPromptHistory(promptHistory, t.trim());
+    }
+  }
   applyChatSettings(opts.settings);
   view.setSessModel(modelLabel || "default");
   view.setEffort(effortName(effort));
@@ -893,6 +1005,7 @@ async function applySnapshot(ev: ChatEvent): Promise<void> {
   if (running) {
     liveRemote = true;
     busy = true;
+    refreshTitle();
     chatBarBusy = true;
     syncHotTimer();
     view.status.setMode("BUSY");
@@ -925,6 +1038,7 @@ async function followRemote(echo?: ChatEvent): Promise<void> {
   if (!running) { for (const e of liveHeld.splice(0)) if (e.t !== "turn_end") applyLiveEvent(e); return; }
   liveRemote = true;
   busy = true;
+  refreshTitle();
   chatBarBusy = true;
   syncHotTimer();
   view.status.setMode("BUSY");
@@ -961,6 +1075,7 @@ function finishRemote(): void {
   const fin = view.finish();
   lastDone = fin;
   busy = false;
+  refreshTitle();
   chatBarBusy = false;
   view.status.setMode("IDLE");
   syncHotTimer();
@@ -1036,21 +1151,87 @@ async function openModels() {
     if (!items.length) { h.close(); return view.showToast("no models configured"); }
     h.setItems(items);
   } catch (e) {
-    h.fail(`could not load models: ${e}`);
+    h.fail(fail("couldn't load models", e));
   }
 }
 
+// the agent picker: none first, then every agent in ~/agents; the bound one is marked
+function openAgent(): void {
+  if (busy) return view.showToast("wait for the reply to finish first");
+  const names = listAgents();
+  openPicker({
+    tui, above: editor, title: "agent", flat: true, currentValue: agent,
+    items: [
+      { value: DEFAULT_AGENT, label: DEFAULT_AGENT, description: "the default agent every conversation starts with" },
+      ...names.filter((n) => n !== DEFAULT_AGENT).map((n) => ({ value: n, label: n, description: join(AGENTS_ROOT, n) })),
+    ],
+    onClose: refocusEditor,
+    onPick: (item) => startNewChat(String(item.value)),
+  });
+}
+
+// the bolt glyph: ↯ (one cell wide) when on; "ultra" next to it shimmers yellow to orange
+const BOLT_GLYPH = "↯";
+const BOLT_HOT: [number, number, number][] = [[255, 209, 102], [255, 154, 60], [255, 209, 102]];
+let boltTick = 0;
+let boltTimer: ReturnType<typeof setInterval> | null = null;
+
+function boltShimmer(text: string): string {
+  const chars = Array.from(text);
+  return chars.map((ch, k) => {
+    const t = ((boltTick / 14 - k * 0.12) % 1 + 1) % 1;
+    const x = t * (BOLT_HOT.length - 1);
+    const i = Math.floor(x), f = x - i;
+    const a = BOLT_HOT[i], b = BOLT_HOT[Math.min(i + 1, BOLT_HOT.length - 1)];
+    const c = a.map((v, j) => Math.round(v + (b[j] - v) * f));
+    return `\x1b[38;2;${c[0]};${c[1]};${c[2]}m${ch}`;
+  }).join("") + "\x1b[39m";
+}
+
+function boltSegText(): string {
+  if (bolt === "off") return "";
+  if (bolt === "on") return `\x1b[38;5;214m${BOLT_GLYPH}\x1b[39m`;
+  return `\x1b[38;5;214m${BOLT_GLYPH}\x1b[39m ${boltShimmer("ultra")}`;
+}
+
+// redraw while ultra is on so the shimmer moves; stop as soon as it isn't ultra
+function syncBoltTimer(): void {
+  if (bolt === "ultra" && !boltTimer) {
+    boltTimer = setInterval(() => { boltTick++; tui.requestRender(); }, 120);
+    (boltTimer as any).unref?.();
+  } else if (bolt !== "ultra" && boltTimer) {
+    clearInterval(boltTimer);
+    boltTimer = null;
+  }
+}
+
+function setBolt(next: Bolt): void {
+  bolt = next;
+  syncBoltTimer();
+  view.showToast(next === "off" ? "bolt off" : `bolt ${next}`);
+  tui.requestRender();
+}
+
 function openEffort(): void {
+  openEffortBolt("effort");
+}
+
+// effort and bolt in one overlay: up/down switch menus, enter commits both
+function openEffortBolt(focus: "effort" | "bolt"): void {
   if (busy) return view.showToast("wait for the reply to finish first");
   view.status.setMode("PICKER");
-  editor.setOverlay(new EffortSlider({
-    items: effortPickerItems(),
-    current: effort,
+  editor.setOverlay(new EffortBoltPanel({
+    effort: effortPickerItems(),
+    effortCurrent: effort,
+    bolt: BOLTS.map((x) => ({ value: x.id, label: x.name, description: x.blurb })),
+    boltCurrent: bolt,
+    focus,
     redraw: () => tui.requestRender(),
-    onPick: (value) => {
+    onPick: ({ effort: nextEffort, bolt: nextBolt }) => {
       editor.setOverlay(null);
       refocusEditor();
-      applyEffort(value, { persist: true, announce: true });
+      if (nextBolt !== bolt) setBolt(nextBolt as Bolt);
+      if (nextEffort !== effort) applyEffort(nextEffort, { persist: true, announce: true });
     },
     onClose: () => {
       editor.setOverlay(null);
@@ -1081,7 +1262,7 @@ async function openSessions() {
       return { value: r.id, label: r.title || "untitled", description: parts.join(" • ") };
     }));
   } catch (e) {
-    h.fail(`could not load chats: ${e}`);
+    h.fail(fail("couldn't load chats", e));
   }
 }
 
@@ -1102,7 +1283,8 @@ async function askAside(question: string): Promise<void> {
     failed = String(e);
   }
   const answer = (final || streamed).trim();
-  view.addSystem(`**btw:** ${question}\n\n` + (failed ? `error: ${failed}` : answer || "no answer"));
+  // the aside is a card on the timeline, the same as a shell call: the question is its title, the answer hangs under it
+  view.addShell(question, failed ? fail("aside failed", failed) : answer || "no answer", Boolean(failed), "aside");
   tui.requestRender();
 }
 
@@ -1111,9 +1293,9 @@ function runCommand(full: string): void {
   const arg = rest.join(" ").trim();
   switch (cmd) {
     case "/exit": case "/quit": quit(); return;
-    case "/cmd": runLocalShell(arg); return;
+    case "/shell": case "/cmd": runLocalShell(arg); return;
     case "/stats": view.addShell("", renderStats().join("\n"), false, "stats"); return;
-    case "/btw":
+    case "/aside": case "/btw":
       if (!arg) return view.addSystem("usage: /btw <question>");
       void askAside(arg);
       return;
@@ -1126,11 +1308,7 @@ function runCommand(full: string): void {
     }
     case "/new":
       if (busy) return view.showToast("wait for the reply to finish before starting a new chat");
-      incognito = false;
-      sid = newSid(); view.setSessionId(sid);
-      view.reset(); view.setSessModel(modelLabel); view.setEffort(effortName(effort));
-      setPlan(null);
-      view.addSystem(ocGreeterBlock());
+      startNewChat(DEFAULT_AGENT);
       liveLabel = "";
       attachLive(sid);
       view.status.ctxTokens = 0;
@@ -1139,7 +1317,7 @@ function runCommand(full: string): void {
       return;
     case "/stop": case "/cancel": stopActiveRun(); return;
     case "/queue": void queueCommand(arg); return;
-    case "/permissions": case "/auto": void openPermissions(); return;
+    case "/approvals": case "/permissions": case "/auto": void openPermissions(); return;
     case "/plan": {
       const sub = arg.toLowerCase();
       if (!sub) {
@@ -1172,43 +1350,81 @@ function runCommand(full: string): void {
       view.status.ctxWindow = 0;
       void refreshCtx(sid);
       return;
-    case "/sessions": void openSessions().catch((e) => view.addSystem("error: " + String(e))); return;
-    case "/model": void openModels().catch((e) => view.addSystem("error: " + String(e))); return;
+    case "/sessions": void openSessions().catch((e) => view.addSystem(fail("couldn't open sessions", e))); return;
+    case "/model": void openModels().catch((e) => view.addSystem(fail("couldn't open models", e))); return;
+    case "/agent": {
+      const [sub, ...restArgs] = arg.split(/\s+/).filter(Boolean);
+      const rest = restArgs.join(" ").trim();
+      if (!sub) { openAgent(); return; }
+      if (sub === "default") {
+        if (!rest) { view.addSystem(`default agent: ${DEFAULT_AGENT}. Change it with /agent default <name>`); return; }
+        const name = rest.toLowerCase();
+        if (name !== "default" && !listAgents().includes(name)) {
+          view.addSystem(fail("no such agent", `"${rest}". Make it first with /agent new ${rest}`));
+          return;
+        }
+        try {
+          mkdirSync(DATA_DIR, { recursive: true });
+          const tmp = DEFAULT_FILE + ".tmp";
+          writeFileSync(tmp, name + "\n", "utf8");
+          renameSync(tmp, DEFAULT_FILE);
+        } catch (e) {
+          view.addSystem(fail("couldn't save the default agent", e));
+          return;
+        }
+        DEFAULT_AGENT = name;
+        view.addSystem(`default agent is now ${name}. New conversations start with it.`);
+        return;
+      }
+      if (sub === "new") {
+        if (!rest) { view.addSystem("usage: /agent new <name>"); return; }
+        const err = createAgent(rest);
+        if (err) { view.addSystem(fail("couldn't create agent", err)); return; }
+        startNewChat(rest.toLowerCase());
+        return;
+      }
+      const name = sub.toLowerCase();
+      if (name !== DEFAULT_AGENT && !listAgents().includes(name)) {
+        view.addSystem(fail("no such agent", `"${sub}". Use /agent to pick one, or /agent new ${sub} to make it`));
+        return;
+      }
+      startNewChat(name);
+      return;
+    }
+    case "/tuning":
     case "/effort": {
       if (!arg) { openEffort(); return; }
       const parsed = parseEffort(arg);
       if (parsed == null) {
-        view.addSystem(`unknown effort "${arg}" — use /effort, or /effort <off|low|medium|high|hypercode|0-4>`);
+        view.addSystem(`unknown effort "${arg}" — use /tuning, or /tuning <off|low|medium|high|hypercode|0-4>`);
         return;
       }
       applyEffort(parsed, { persist: true, announce: true });
       return;
     }
     case "/thinking": view.toggleThinking(); return;
-    case "/tools": view.toggleTools(); return;
+    case "/output": case "/tools": view.toggleTools(); return;
     case "/copy": copyLastCodeBlock(); return;
     case "/copy-reply": copyLastReply(); return;
-    case "/ctx": showCtxOverlay(); return;
-    case "/usage": showUsageOverlay(); return;
-    case "/tier": openTier(); return;
-    case "/reset-limit": {
+    case "/context": case "/ctx": showCtxOverlay(); return;
+    case "/insights": case "/usage": showUsageOverlay(); return;
+    case "/level": case "/tier": if (arg) setTierByName(arg); else openTier(); return;
+    case "/reset-insights": case "/reset-limit": {
+      // no argument shows the choices rather than wiping anything
       const scope = arg.toLowerCase();
+      const names: Record<string, "5h" | "week" | "session" | "all"> = {
+        "5h": "5h", "5-hour": "5h", "week": "week", "session": "session", "chat": "session", "all": "all",
+      };
       if (!scope) {
-        usage.reset("all");
-        view.showToast("usage limits reset, back to zero"); showUsageOverlay();
+        view.addSystem("usage: /reset-insights <5h|week|session|all>  ·  5h clears the last five hours, week clears the week, session clears this chat's counts");
         return;
       }
-      if (scope === "5h" || scope === "5-hour" || scope === "5hour") {
-        usage.reset("5h");
-        view.showToast("5-hour limit reset"); showUsageOverlay();
-        return;
-      }
-      if (scope === "session" || scope === "sess") {
-        usage.reset("session");
-        view.showToast("session limit reset"); showUsageOverlay();
-        return;
-      }
-      view.addSystem("usage: /reset-limit [5h|session], no argument resets both");
+      const picked = names[scope];
+      if (!picked) return view.addSystem(`unknown scope "${arg}" — use 5h, week, session or all`);
+      usage.reset(picked);
+      const what = { "5h": "the last five hours", week: "the week", session: "this chat's counts", all: "all insights" }[picked];
+      view.showToast(`cleared ${what}`);
+      showUsageOverlay();
       return;
     }
     case "/find": {
@@ -1274,7 +1490,7 @@ function runLocalShell(cmd: string): void {
   if (!cmd) return view.addSystem("usage: /cmd <command>");
   if (FULLSCREEN.test(cmd)) return runFullscreen(cmd);
   const r = spawnSync("bash", ["-lc", cmd], { cwd: process.cwd(), encoding: "utf8", timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
-  const out = r.error ? `error: ${r.error.message}` : `${r.stdout ?? ""}${r.stderr ?? ""}`.replace(/\s+$/, "");
+  const out = r.error ? fail("couldn't run", r.error) : `${r.stdout ?? ""}${r.stderr ?? ""}`.replace(/\s+$/, "");
   const note = r.error ? "" : r.signal ? `stopped by ${r.signal}` : r.status ? `exit ${r.status}` : "";
   view.addShell(cmd, [out, note].filter(Boolean).join("\n"), Boolean(r.error || r.signal || r.status));
 }
@@ -1292,7 +1508,8 @@ editor.onSubmit = async (text: string) => {
   if (!msg) return;
   // whatever was loaded from history has now been sent (or queued) as a new message
   editingPrompt = null;
-  if (!incognito) pushPromptHistory(promptHistory, msg);
+  // only real prompts go into history; slash commands are commands, not prompts
+  if (!incognito && !msg.startsWith("/")) pushPromptHistory(promptHistory, msg);
   historyPos = -1;
   if (msg.startsWith("/")) { editor.setText(""); runCommand(msg); tui.requestRender(); return; }
   if (busy) {
@@ -1305,6 +1522,7 @@ editor.onSubmit = async (text: string) => {
   lastPrompt = msg;
 
   busy = true;
+  refreshTitle();
   chatBarBusy = true;
   syncHotTimer();
   pendingAsk = null;
@@ -1372,13 +1590,14 @@ editor.onSubmit = async (text: string) => {
     }
     usage.recordDuration(sid, fin.ms);
     if (CFG.bellAfterMs > 0 && fin.ms >= CFG.bellAfterMs) { try { if (process.stdout.isTTY) process.stdout.write("\x07"); } catch {} }
-    notifyDone(fin.ms, view.run?.tools ?? 0);
+    if (!notifiedFor.has(sid + ":" + fin.ms)) { notifiedFor.add(sid + ":" + fin.ms); notifyDone(fin.ms, view.run?.tools ?? 0); }
   } catch (e) {
     lastDone = { ms: 0, bits: "error", isError: true };
     view.apply({ t: "error", text: String(e) });
   } finally {
     liveLocal = false;
     busy = false;
+    refreshTitle();
     chatBarBusy = false;
     view.status.setMode(liveRemote ? "BUSY" : "IDLE");
     syncHotTimer();

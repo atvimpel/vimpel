@@ -12,12 +12,12 @@ const pick = (...xs: string[]) => xs[Math.floor(Math.random() * xs.length)];
 
 // one tip per session, so it stays put while you work
 const TIPS = [
-  "esc interrupt · / commands · ctrl+c exit",
-  "ctrl+t toggles reasoning",
-  "/find <text> searches the transcript",
-  "ctrl+g copies the last code block",
-  "/effort sets how hard it thinks",
-  "/ctx shows what's in the context window",
+  "esc stops me mid-sentence · / for commands · ctrl+c bails out",
+  "ctrl+t peeks at my thinking, if you're nosy",
+  "/find <text> digs through the chat for you",
+  "ctrl+g grabs the last code block, quick and easy",
+  "/tuning is how hard i think and how fast i go",
+  "/context shows what's packed into my head right now",
 ];
 const SESSION_TIP = pick(...TIPS);
 
@@ -45,15 +45,15 @@ export function ocGreeting(now?: Date): string {
   const user = CFG.username || process.env.USER || process.env.LOGNAME || process.env.USERNAME || "you";
   // options that ask something end in "?", the rest in "." after the name
   let greet: string;
-  if (hour < 2) greet = pick("Still up?", "Late night", "Night owl");
-  else if (hour < 4) greet = pick("Still up?", "Hey night owl");
-  else if (hour < 6) greet = pick("Up early?", "Early start");
-  else if (hour < 8) greet = pick("Good morning", "Rise and shine", "Morning");
-  else if (hour < 12) greet = pick("Good morning", "How's the morning?", "Hey there");
-  else if (hour < 14) greet = pick("Good afternoon", "Hello", "How's the day going?");
-  else if (hour < 18) greet = pick("Good afternoon", "Hey there", "Welcome back");
-  else if (hour < 22) greet = pick("Good evening", "How's the evening?", "Welcome back");
-  else greet = pick("Good night", "Late evening");
+  if (hour < 2) greet = pick("psst, still up?", "midnight coding, respect", "night owl spotted");
+  else if (hour < 4) greet = pick("still up?? legend", "the 3am crew, hiii");
+  else if (hour < 6) greet = pick("up before the birds??", "early bird mode activated");
+  else if (hour < 8) greet = pick("morning! coffee first?", "rise and shine, sunshine", "hiya, early one");
+  else if (hour < 12) greet = pick("morning! what are we breaking today?", "heyyy, morning", "how's the morning treating you?");
+  else if (hour < 14) greet = pick("afternoon! lunch done yet?", "hiya, what's cooking?", "how's the day going so far?");
+  else if (hour < 18) greet = pick("afternoon! back for more?", "heyyy, welcome back", "what's the plan this afternoon?");
+  else if (hour < 22) greet = pick("evening! how was the day?", "hiya, evening crew", "wind down or fire up?");
+  else greet = pick("night! one more thing?", "late one, huh");
 
   const d = now ?? new Date();
   const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;

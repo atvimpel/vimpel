@@ -146,6 +146,30 @@ def _find(lines, seq, start):
     return None
 
 
+
+def _mismatch_message(lines, old, rel, k):
+    """Say where the hunk almost matched, so the next attempt can fix the exact spot.
+
+    A plain "does not match" made the model guess again and fail again; showing the
+    nearest real lines (with numbers) usually gets the retry right on the first try.
+    """
+    target = old[0].strip()
+    scored = []
+    if target:
+        for i, line in enumerate(lines):
+            ratio = difflib.SequenceMatcher(None, line.strip(), target).ratio()
+            if ratio >= 0.6:
+                scored.append((ratio, i))
+    scored.sort(reverse=True)
+    near = [i for _, i in scored[:2]]
+    msg = f"{rel}: hunk {k} does not match the file. Its first old line is {old[0]!r}."
+    if near:
+        shown = "; ".join(f"line {i + 1}: {lines[i]!r}" for i in sorted(near))
+        msg += f" Closest lines in the file: {shown}."
+    else:
+        msg += " No similar line exists, so the file may have changed or the context is wrong."
+    return msg + " Read the file again and copy the context exactly from it."
+
 def _apply_hunks(state, op, rel):
     lines = state["lines"]
     cursor = 0
@@ -174,9 +198,7 @@ def _apply_hunks(state, op, rel):
                     if pos is not None:
                         break
         if pos is None:
-            raise PatchError(
-                f"{rel}: hunk {k} does not match the file. Its first old line is {old[0]!r}. "
-                f"Read the file again and send context copied exactly from it.")
+            raise PatchError(_mismatch_message(lines, old, rel, k))
         lines[pos:pos + len(old)] = new
         cursor = pos + len(new)
 

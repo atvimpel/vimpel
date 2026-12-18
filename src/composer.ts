@@ -91,7 +91,10 @@ export interface ComposerOptions {
 const COMMAND_ICON = "⌘";
 
 function withCursor(s: string, col: number): string {
-  return s.slice(0, col) + CURSOR_MARKER + "\x1b[5m▏\x1b[25m" + s.slice(col);
+  // the marker parks the terminal cursor here; the character under it is drawn in reverse video
+  // so there is always a visible block even when the terminal hides its own cursor
+  const under = s.slice(col, col + 1) || " ";
+  return s.slice(0, col) + CURSOR_MARKER + "\x1b[7m" + under + "\x1b[27m" + s.slice(col + 1);
 }
 
 // menu colours by distance from the selected item, built from the theme's terminal slots:
@@ -142,6 +145,8 @@ export class Composer implements Component, Focusable {
 
   // ---- overlay (pickers) ----
   setOverlay(o: Overlay | null) { this.overlay = o; }
+  // true while a menu or panel is open over the composer
+  get overlayOpen(): boolean { return !!this.overlay; }
 
   // ---- suggestions ----
   private active(): { token: string; start: number } | null {
@@ -219,7 +224,8 @@ export class Composer implements Component, Focusable {
 
   // the text width: the bar takes 3 cells, and the cursor needs one more on a full row
   private layoutWidth(): number {
-    return Math.max(1, this.lastWidth - 4);
+    // room for the heavy edge, the prompt glyph and the cursor
+    return Math.max(1, this.lastWidth - 6);
   }
 
   private pasteBuf: string | null = null;
@@ -390,15 +396,18 @@ export class Composer implements Component, Focusable {
 
     // the composer's heavy left edge is the live end of the rail
     const bar = RAIL_GUTTER + "\x1b[1m" + RAIL.heavy + "\x1b[22m ";
+    // the prompt glyph sits on the first row only; wrapped rows indent under the text
+    const promptMark = this.focused ? "\x1b[1m>\x1b[22m " : dim("> ");
     const input: string[] = [];
     if (!this.text) {
       const hint = "";
       const shown = this.focused ? withCursor(hint, 0) : hint;
-      input.push(bar + shown);
+      input.push(bar + promptMark + shown);
     } else {
       visible.forEach((r, i) => {
         const body = this.focused && winStart + i === row ? withCursor(r.text, col) : r.text;
-        input.push(bar + body);
+        const mark = winStart + i === 0 ? promptMark : "  ";
+        input.push(bar + mark + body);
       });
     }
 

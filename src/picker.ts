@@ -107,7 +107,7 @@ export class Picker implements Overlay {
     // the picker is a section on the rail: its title opens it, the filter and rows hang off it
     out.push(truncateToWidth(` ${RAIL.start} ${dim(this.title)}`, w));
     if (this.filter) out.push(truncateToWidth(railRow(RAIL.line, cyan("/ ") + this.filter + cyan("▏")), w));
-    const status = this.error ? red(this.error) : this.loading ? dim("loading…") : !n ? dim("no matches") : "";
+    const status = this.error ? red(this.error) : this.loading ? dim("loading, hang tight…") : !n ? dim("nothing matches, sorry") : "";
     if (status) out.push(truncateToWidth(railRow(RAIL.line, " " + status), w));
 
     const start = Math.max(0, Math.min(sel - Math.floor(ROWS / 2), n - ROWS));
@@ -129,7 +129,7 @@ export class Picker implements Overlay {
     }
     if (end < n) out.push(truncateToWidth(railRow(RAIL.line, dim(`⌄ ${n - end} more`)), w));
 
-    const hint = this.filter ? ["↑↓ move", "enter pick", "esc close"] : ["/ to filter", "↑↓ move", "enter pick", "esc close"];
+    const hint = this.filter ? ["↑↓ move", "enter pick", "esc back out"] : ["type to filter", "↑↓ move", "enter pick", "esc back out"];
     out.push(truncateToWidth(railRow(RAIL.line, dim(hint.join(" · "))), w));
     return out;
   }
@@ -148,8 +148,8 @@ export class Picker implements Overlay {
       : dim("/ type to filter"));
 
     const status = this.error ? red(this.error)
-      : this.loading ? dim("loading…")
-      : !n ? dim("no matches") : "";
+      : this.loading ? dim("loading, hang tight…")
+      : !n ? dim("nothing matches, sorry") : "";
     if (status) out.push(truncateToWidth(status, w));
 
     const start = Math.max(0, Math.min(sel - Math.floor(ROWS / 2), n - ROWS));
@@ -172,7 +172,7 @@ export class Picker implements Overlay {
     }
     if (n) out.push(dim("│"));
 
-    out.push(hintLine(["↑↓ move", "enter pick", "esc close"], w));
+    out.push(hintLine(["↑↓ move", "enter pick", "esc back out"], w));
     return out;
   }
 }

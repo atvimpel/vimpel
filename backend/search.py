@@ -15,7 +15,7 @@ Performance rules (changed 2026-11-30, see CHANGES.md):
 - fetch_pages(urls) fetches independent pages concurrently.
 """
 import html as htmlmod, json, os, re, threading, time, urllib.parse, urllib.request, urllib.error
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed
 from urllib.parse import urlencode, quote, parse_qs, urlparse
 
 from backend import config as C
@@ -43,47 +43,11 @@ def _cache_put(key, val):
 
 
 
-_CONN_POOL = {}
-_CONN_LOCK = threading.Lock()
-def _pooled_http(url, headers, timeout):
-    import http.client, ssl
-    parsed = urlparse(url)
-    host = parsed.netloc
-    is_https = parsed.scheme == "https"
-    path = parsed.path or "/"
-    if parsed.query:
-        path += "?" + parsed.query
-    for attempt in range(2):
-        with _CONN_LOCK:
-            conn = _CONN_POOL.get(host)
-            if conn is None:
-                conn = http.client.HTTPSConnection(host, timeout=timeout, context=ssl._create_unverified_context()) if is_https else http.client.HTTPConnection(host, timeout=timeout)
-                _CONN_POOL[host] = conn
-        try:
-            conn.request("GET", path, headers=headers)
-            resp = conn.getresponse()
-            body = resp.read()
-            if resp.status == 408 or (resp.getheader("Connection") or "").lower() == "close":
-                with _CONN_LOCK:
-                    _CONN_POOL.pop(host, None)
-            return body.decode("utf-8", "replace")
-        except Exception:
-            with _CONN_LOCK:
-                _CONN_POOL.pop(host, None)
-            if attempt == 1:
-                raise
-            continue
-    raise RuntimeError("pooled fetch failed")
-
 def _http(url, headers=None, data=None, method="GET", timeout=None):
+    """One request, verified TLS, no shared connections (safe to call from many threads)."""
     timeout = FETCH_TIMEOUT if timeout is None else timeout
     h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"}
     h.update(headers or {})
-    if method == "GET" and not data and (url or "").startswith(("http://", "https://")):
-        try:
-            return _pooled_http(url, h, timeout)
-        except Exception:
-            pass
     req = urllib.request.Request(url, data=data, headers=h, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
@@ -168,48 +132,73 @@ def search_searxng_public(q, n):
 
 SEARCHERS = {"brave": search_brave, "tavily": search_tavily, "searxng": search_searxng, "ddg": search_ddg, "wiki": search_wiki}
 
+def _configured_providers():
+    return [k for k in ("brave", "tavily", "searxng", "ddg", "wiki")
+            if (k != "brave" or C.E("BRAVE_SEARCH_API_KEY"))
+            and (k != "tavily" or C.E("TAVILY_API_KEY"))
+            and (k != "searxng" or C.E("SEARXNG_URL"))]
+
+
+def _run_providers(keys, q, n):
+    """Ask providers in parallel; return the first non-empty answer.
+
+    The pool is shut down without waiting, so a slow provider can't hold up an answer
+    that already arrived. Its thread finishes in the background and its result is dropped.
+    """
+    if not keys:
+        return []
+    ex = ThreadPoolExecutor(max_workers=len(keys))
+    try:
+        futs = {ex.submit(lambda k=k: [h for h in SEARCHERS[k](q, n) if h.get("url", "").startswith("http")]): k for k in keys}
+        results = {}
+        try:
+            for fut in as_completed(futs, timeout=SEARCH_TIMEOUT + 2):
+                k = futs[fut]
+                try:
+                    results[k] = fut.result()
+                except Exception:
+                    results[k] = []
+                if results[k]:
+                    return results[k]
+        except TimeoutError:
+            pass
+        for k in keys:
+            if results.get(k):
+                return results[k]
+        return []
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
 def web_search(query, n=6, provider=None):
     q = (query or "").strip()
     if not q: return []
-    _ck = ("search", q, max(1, min(int(n or 6), 20)), (provider or C.E("SEARCH_PROVIDER", "auto")).lower())
+    n = max(1, min(int(n or 6), 20))
+    prov = (provider or C.E("SEARCH_PROVIDER", "auto")).lower()
+    _ck = ("search", q, n, prov)
     _hit = _cache_get(_ck)
     if _hit is not None:
         return [dict(h) for h in _hit]
-    n = max(1, min(int(n or 6), 20))
-    prov = (provider or C.E("SEARCH_PROVIDER", "auto")).lower()
-    order = [prov] if prov in SEARCHERS else []
-    if prov == "auto" or not order:
-        order = [k for k in ("brave", "tavily", "searxng", "ddg", "wiki")
-                 if (k != "brave" or C.E("BRAVE_SEARCH_API_KEY")) and (k != "tavily" or C.E("TAVILY_API_KEY"))
-                 and (k != "searxng" or C.E("SEARXNG_URL"))]
-    tried = set()
-    for k in order:
-        if k in tried: continue
-        tried.add(k)
-        try:
-            hits = [h for h in SEARCHERS[k](q, n) if h.get("url") and h.get("url").startswith("http")]
-            if hits:
-                _cache_put(_ck, hits[:n])
-                return hits[:n]
-        except Exception:
-            continue
-    tried_here = set(tried)
-    if not any(k in tried_here for k in ("ddg", "wiki")):
+    if prov in SEARCHERS:
+        keys = [prov]
+    else:
+        keys = _configured_providers()
+    hits = _run_providers(keys, q, n)
+    if not hits and prov == "auto" and "ddg" not in keys and "wiki" not in keys:
         try:
             hits = search_searxng_public(q, n)
-            if hits:
-                _cache_put(_ck, hits)
-                return hits
         except Exception:
-            pass
-    try:
-        hits = search_wiki(q, n)
-        if hits:
-            _cache_put(_ck, hits[:n])
-            return hits[:n]
-    except Exception:
-        pass
-    return []
+            hits = []
+    if not hits:
+        try:
+            hits = search_wiki(q, n)
+        except Exception:
+            hits = []
+    hits = hits[:n]
+    if hits:
+        _cache_put(_ck, hits)
+    return hits
+
 
 def html_to_text(body):
     body = re.sub(r"(?is)<(script|style|noscript|svg|head)\b.*?</\1>", " ", body)

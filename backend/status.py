@@ -103,9 +103,9 @@ def describe_tool(name, args):
 
 SET_STATUS_TOOL = {
     "name": "set_status",
-    "description": ("MANDATORY before EVERY tool call, including each call in a parallel batch: one short plain sentence "
-                    "(under 15 words) saying what that specific call checks or changes and why. Never skip it, never batch it, "
-                    "never repeat it after the result. Example: 'Checking the status display's call sites before changing it'."),
+    "description": ("Optional. The harness already labels every tool call, so use this only when a call's purpose "
+                    "is not obvious from its name and arguments: one short plain sentence (under 15 words) saying what "
+                    "that call checks or changes. Never needed before each call, and never repeated after the result."),
     "parameters": {
         "type": "object",
         "properties": {"text": {"type": "string",

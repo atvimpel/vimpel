@@ -40,6 +40,8 @@ if "--selftest" in sys.argv:
     os.environ["PCCHAT_DATA"] = tempfile.mkdtemp(prefix="pcchat-selftest-")
 
 from backend import config as C
+from backend import agents as AG
+from backend import timing as TM
 from backend import providers as P
 from backend import pdf as PDF
 from backend import pyexec
@@ -156,6 +158,24 @@ def compact_msgs_for_model(msgs, tier=getattr(P._TL, "model_tier", None) or "sma
         else:
             out.append(m)
     return out
+
+
+def with_soul_reminder(msgs, s):
+    """The copy sent to the model, with the agent's instructions restated as its last message.
+
+    Each tool result pushes the system prompt further back. Once tool results exist, a short
+    line pointing back at the agent instructions is added at the end of the conversation.
+    Only this copy changes; the saved transcript is untouched.
+    """
+    if not any(m.get("role") == "tool" for m in msgs):
+        return msgs
+    sid = str((s or {}).get("id") or "")
+    soul = AG.soul_text(AG.bound_agent(sid) or AG.default_agent())
+    if not soul:
+        return msgs
+    reminder = ("Reminder: your agent instructions (the .soul section at the end of the system prompt) "
+                "still apply to this reply. Do not mention this reminder.")
+    return list(msgs) + [{"role": "user", "content": reminder, "internal": True}]
 
 
 # --------------------------------------------------------------------------
@@ -287,8 +307,8 @@ def status_note(s=None):
     if isinstance(plan, dict) and plan.get("steps") and plan.get("status") != "done":
         n, cur = len(plan["steps"]), int(plan.get("current") or 0)
         tied = f" There is an active plan with {n} steps (now on step {cur})."
-    return ("\n\nSTATUS LINE: every tool call gets its own set_status sentence (see NARRATION), in plain words under 15 words, "
-            "specific to that call. Good: 'reading the three config files to find the port'. Bad: 'working on it'." + tied)
+    return ("\n\nSTATUS LINE: the harness labels each tool call already. Add a set_status sentence only when a call's "
+            "purpose is not obvious, in plain words under 15 words. Bad: 'working on it'." + tied)
 
 
 def build_system(c, s, mode=None, tier=None):
@@ -362,19 +382,15 @@ def build_system(c, s, mode=None, tier=None):
                  "- VERIFY: after an edit, re-read or run the test. Quote the exit code.\n"
                  "- If a tool fails, fix the ONE thing the error names, retry once. Do not repeat the exact failed call 3+ times.\n"
                  "PARALLEL: emit ALL independent calls in the SAME turn, up to 6. Only sequence calls that depend on results.")
-    base += ("\n\nNARRATION - MANDATORY FOR EVERY TOOL CALL: the user reads a label above each tool call, so every tool call "
-             "you make must be preceded by a set_status call in the same reply, placed directly before it. Rules:\n"
-             "(1) One set_status per tool call, including every call in a parallel batch. Three calls in one reply means "
-             "three set_status calls, each immediately before its own call, in the same order.\n"
-             "(2) Each sentence is one plain line under 15 words saying what that specific call checks or changes and why. "
-             "Good: 'Checking the status display's call sites before changing it'. Bad: 'working on it', 'reading files'.\n"
-             "(3) Never one summary covering several calls, and never repeat the sentence after the result comes back.\n"
-             "(4) A tool call with no set_status directly before it is a mistake: write the set_status first, then the call.\n"
-             "Do not add a `title` argument; the harness generates step labels itself. "
+    base += ("\n\nNARRATION - OPTIONAL: the harness already labels every tool call, so do not write a set_status line "
+             "before each call. Use set_status only when a call's purpose is not clear from its name and arguments, "
+             "as one plain line under 15 words. Do not add a `title` argument; the harness generates step labels itself. "
              "update_plan is only for multi-step work (3-7 steps). "
-             "For run_python, print a compact summary at the end of the script instead "
-             "of dumping long output.")
-    if c.get("system"):
+             "For run_python, print a compact summary at the end of the script instead of dumping long output.")
+    # an agent's soul (its .soul folder) replaces the free-form system text in config.json
+    # the soul comes from the chat's agent; a chat not bound yet (its first prompt) uses the default
+    AG.ensure_default(c.get("system") or "")
+    if not AG.soul_text(AG.bound_agent(str((s or {}).get("id") or "")) or AG.default_agent()) and c.get("system"):
         base += "\n" + c["system"]
     active_skills = [x for x in T.feature_data()["skills"] if x.get("enabled")]
     if active_skills:
@@ -404,6 +420,12 @@ def build_system(c, s, mode=None, tier=None):
     base += ("\nUse list_library/read_library when the user refers to their Library.")
     if mode == "research":
         base += "\n\n" + RESEARCH_RULES
+    # the agent's soul goes last, so it is the most recent thing the model reads in the system prompt
+    _sid_soul = str((s or {}).get("id") or "")
+    _soul = AG.soul_text(AG.bound_agent(_sid_soul) or AG.default_agent())
+    if _soul:
+        base += "\n\nYour agent instructions (.soul). Follow them in every reply, including after tool calls:\n" + _soul
+
     return base
 
 
@@ -1050,6 +1072,49 @@ def request_stop(sid):
         pass
     bus_push(sid, {"t": "stopping"})
 
+# fast mode: the reply starts sooner and streams faster because the model does no
+# visible reasoning, answers within a smaller budget, and a capped number of steps. It runs on
+# the chat's own model, so it works with every model. Nothing else changes: tools, the workspace and the transcript behave the same.
+FAST_MAX_TOKENS = int(C.E("FAST_MAX_TOKENS", "2048"))
+
+
+# steps per reply at each bolt level (off has no extra cap). Tune against measured runs.
+BOLT_STEPS = {
+    "on": int(C.E("BOLT_ON_STEPS", "30")),
+    "ultra": int(C.E("BOLT_ULTRA_STEPS", "10")),
+}
+
+# bolt, as the client names it: off (normal), on (fast), ultra (fastest). The older
+# speed names and the boolean "fast" still work, so saved chats keep their setting.
+BOLT_LEVELS = ("off", "on", "ultra")
+_BOLT_ALIASES = {"standard": "off", "fast": "on", "ultrafast": "ultra"}
+
+
+def _bolt_of(cs):
+    lv = str(cs.get("bolt") or cs.get("speed") or "").lower()
+    lv = _BOLT_ALIASES.get(lv, lv)
+    if lv in BOLT_LEVELS:
+        return lv
+    return "on" if cs.get("fast") else "off"
+
+
+def _bolt_settings(cs, level):
+    out = dict(cs)
+    out["bolt"] = level
+    out["fast"] = True
+    out["reasoning_effort"] = ""
+    out["thinking_level"] = 0
+    # ultra halves the answer budget again: shorter replies finish first
+    out["max_tokens"] = FAST_MAX_TOKENS if level == "on" else max(256, FAST_MAX_TOKENS // 2)
+    # cap max_steps per bolt level so replies respect the bolt limit
+    bolt_steps = BOLT_STEPS.get(level)
+    if bolt_steps and out.get("max_steps") is not None:
+        out["max_steps"] = min(out["max_steps"], bolt_steps)
+    # enforce FAST_MAX_TOKENS minimum bounds
+    out["max_tokens"] = max(256, out["max_tokens"])
+    return out
+
+
 def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None,
           depth=None, chat_settings=None, temporary=False):
     P._TL.mode = mode
@@ -1072,7 +1137,9 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
     rsn_st = {"text": [], "t0": None, "secs": None}
     step_txt = {"t": ""}
 
+    _trace = TM.start(sid)
     def emit(o):
+        _trace.on_event(o)
         if str(sid) in STOPS and not closing[0]:
             raise StopRequested()
         t = o.get("t") if isinstance(o, dict) else None
@@ -1114,7 +1181,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
     if chat_settings is not None:
         merged = dict(s.get("settings") or {})
         for k, v in chat_settings.items():
-            if k in ("temperature", "reasoning_effort", "thinking_level", "auto", "system", "model"):
+            if k in ("temperature", "reasoning_effort", "thinking_level", "auto", "system", "model", "bolt", "speed", "fast", "max_tokens", "agent"):
                 merged[k] = v
         s["settings"] = merged
     P._TL.chat_settings = s.get("settings", {})
@@ -1167,6 +1234,10 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
         _system_cache = {"key": None, "system": None}
         interrupt_resumes = 0
         promise_retries = 0
+        _bolt_now = str((getattr(P._TL, "request_settings", None) or {}).get("bolt") or "off")
+        _bolt_cap = BOLT_STEPS.get(_bolt_now)
+        if _bolt_cap:
+            max_steps = min(max_steps, _bolt_cap)
         for step in range(max_steps):
             # ctrl+enter: a queued message the user pulled into this reply. the model
             # reads it as the user's next words, right before its next step.
@@ -1190,7 +1261,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
             c = _cfg_cache["cfg"]
             _sys_key = (mode, str((s.get("plan") or {}).get("updated") or ""),
                         time.strftime("%Y-%m-%d %H:%M"),
-                        str(c.get("system") or "")[:80], str((s.get("settings") or {}).get("model") or ""), str((s.get("settings") or {}).get("model_tier") or ""), str((s.get("settings") or {}).get("ctx") or "")),
+                        str(c.get("system") or "")[:80], str((s.get("settings") or {}).get("model") or ""), str((s.get("settings") or {}).get("model_tier") or ""), str((s.get("settings") or {}).get("ctx") or ""), AG.soul_stamp((s or {}).get("id", ""))),
             _pre_ctx = _tier_ctx_for_chat(c, s)
             _tier = T.tier_for_ctx(_pre_ctx, explicit=((s.get("settings") or {}).get("model_tier") or c.get("model_tier")))
             P._TL.model_tier = _tier
@@ -1201,11 +1272,26 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
                 _system_cache["key"] = _sys_key
             system = _system_cache["system"]
             cs = s.get("settings") or {}
+            # a conversation belongs to one agent for its whole life. It is bound on its first
+            # prompt (to the agent it was started with, or the default) and never rebound after that.
+            try:
+                if not AG.bound_agent(sid):
+                    AG.ensure_default(c.get("system") or "")
+                    AG.bind(sid, str(cs.get("agent") or "") or AG.default_agent(), legacy_dir=C.legacy_chat_dir(sid))
+            except AG.AgentError as e:
+                emit({"t": "error", "text": str(e)})
             if "auto" in cs:
                 c["auto"] = bool(cs.get("auto"))
-            if cs.get("thinking_level") is not None and not cs.get("reasoning_effort"):
+            level = _bolt_of(cs)
+            if level != "off":
+                cs = _bolt_settings(cs, level)
+            # only restore thinking_level->reasoning_effort when bolt is off,
+            # otherwise _bolt_settings already cleared reasoning_effort
+            if cs.get("thinking_level") is not None and level == "off" and not cs.get("reasoning_effort"):
                 cs = dict(cs)
                 cs["reasoning_effort"] = {1: "low", 2: "medium", 3: "high", 4: "max"}.get(int(cs.get("thinking_level") or 0), "")
+            # show bolt level in status bar
+            status.set("bolt", level.replace("_", " ").title() if level != "off" else "Standard")
             route = None
             if not (cs.get("model") and isinstance(cs["model"], str)):
                 alias = effective_alias(c)
@@ -1257,7 +1343,7 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
             interrupted_note = ""
             step_txt["t"] = ""
             try:
-                txt, calls = P.call(be, bcfg, system + ("\n\nConversation-specific instructions: " + cs["system"] if cs.get("system") else ""), compact_msgs_for_model(s["msgs"], tier=_tier), emit)
+                txt, calls = _trace.model(P.call, be, bcfg, system + ("\n\nConversation-specific instructions: " + cs["system"] if cs.get("system") else ""), with_soul_reminder(compact_msgs_for_model(s["msgs"], tier=_tier), s), emit)
             except P.Stopped:
                 raise StopRequested()
             except P.Interrupted as e:
@@ -1619,8 +1705,12 @@ def agent(sid, text, files, emit, retry=False, proj=None, folder=None, mode=None
             else:
                 no_progress = 0
         else:
-            end_turn(f"Pausing after {max_steps} steps without finishing. Send 'continue' to pick up where it left off, "
-                     "or raise the step limit in Settings → Permissions.")
+            if _bolt_cap and max_steps == _bolt_cap:
+                end_turn(f"Stopped after {max_steps} steps because bolt {_bolt_now} keeps replies short. "
+                         "Say 'continue' to finish the rest, or switch bolt off for a full run.")
+            else:
+                end_turn(f"Pausing after {max_steps} steps without finishing. Send 'continue' to pick up where it left off, "
+                         "or raise the step limit in Settings → Permissions.")
     except StopRequested:
         turn["stopped"] = True
     except ConnectionError:
@@ -1723,6 +1813,7 @@ def drive(sid, payload, token, emit):
                       bool(cur.get("retry")), cur.get("project"), cur.get("folder"),
                       cur.get("mode"), cur.get("depth"), cur.get("settings"), bool(cur.get("temporary")))
             finally:
+                TM.end(sid)
                 live_end(sid, token)
                 bus_push(sid, {"t": "turn_end"})
             with sess_lock(sid):
@@ -2649,7 +2740,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/chat-settings":
             sid = os.path.basename(str(b.get("sid", "")))
             st = b.get("settings") or {}
-            keep = {k: st[k] for k in ("temperature", "reasoning_effort", "thinking_level", "auto",
+            keep = {k: st[k] for k in ("temperature", "reasoning_effort", "thinking_level", "auto", "fast", "max_tokens",
                                         "system", "model", "skills", "show_thinking", "expand_tools") if k in st}
             x = W.load_session(sid)
             if not x:

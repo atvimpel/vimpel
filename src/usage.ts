@@ -10,11 +10,11 @@ const dimC = dim, boldC = bold, cyanC = cyan, yellowC = sgr(33, 39), redC = sgr(
 
 export interface Tier { id: string; name: string; blurb: string; five: number; week: number; session: number; off?: boolean; }
 export const TIERS: Tier[] = [
-  { id: "pole",     name: "low",     blurb: "experiment with vimpel",      five: 900_000,  week: 7_200_000, session: 500_000 },
-  { id: "pennant",  name: "medium",  blurb: "more coding, organisation and research",     five: 3_000_000,  week: 24_000_000, session: 2_000_000 },
-  { id: "flagship", name: "high", blurb: "even higher limits",               five: 9_000_000,  week: 72_000_000, session: 6_600_000 },
-  { id: "armada",   name: "xhigh",   blurb: "highest limits",        five: 24_000_000, week: 192_000_000, session: 16_000_000 },
-  { id: "off",      name: "off",      blurb: "turn off usage insights",                    five: 0, week: 0, session: 0, off: true },
+  { id: "pole",     name: "glance",   blurb: "a light look at your rhythm",      five: 9_000_000,  week: 72_000_000, session: 5_000_000 },
+  { id: "pennant",  name: "steady",  blurb: "steady insight for everyday work",     five: 30_000_000,  week: 240_000_000, session: 20_000_000 },
+  { id: "flagship", name: "deep",   blurb: "deeper pattern tracking",               five: 90_000_000,  week: 720_000_000, session: 66_000_000 },
+  { id: "armada",   name: "full",   blurb: "the full picture",        five: 240_000_000, week: 1_920_000_000, session: 160_000_000 },
+  { id: "off",      name: "off",      blurb: "hide the usage insights",                    five: 0, week: 0, session: 0, off: true },
 ];
 export const DEFAULT_TIER = "pole";
 export function tierById(id: string | null | undefined): Tier {
@@ -180,9 +180,12 @@ export function createUsageStore(filePath: string | null) {
 
   function flush() { persist(true); }
 
-  function reset(scope: "all" | "5h" | "session" = "all") {
-    if (scope === "all" || scope === "5h") data.entries = [];
-    if (scope === "all" || scope === "session") data.sessions = {};
+  // "5h" clears only the last five hours, "week" clears everything the week counts,
+  // "session" clears the per-chat counters. "all" is week + session
+  function reset(scope: "5h" | "week" | "session" | "all" = "5h", now = Date.now()) {
+    if (scope === "5h") data.entries = data.entries.filter((e) => e.t < now - FIVE_HOURS_MS);
+    if (scope === "week" || scope === "all") data.entries = [];
+    if (scope === "session" || scope === "all") data.sessions = {};
     dirty = true;
     persist(true);
   }
@@ -237,20 +240,20 @@ export function createUsageStore(filePath: string | null) {
 
   function renderUsage(currentSid: string, now = Date.now()): string {
     const u = getUsage(currentSid, now);
-    if (u.tier.off) return "**usage limits** · off. pick a plan with /tier to show them";
+    if (u.tier.off) return "**usage insights** · off. pick a level with /level to show them";
     const lines: string[] = [];
-    lines.push(`**usage limits** · ${u.tier.name}, across models and sessions`);
+    lines.push(`**usage insights** · ${u.tier.name}, across models and sessions`);
     const fivePct = Math.round(u.five.pct * 100);
-    lines.push(`- 5-hour limit  [${bar(u.five.pct)}] ${fivePct}%${u.five.pct > 1 ? " - over your limit" : ""}`);
+    lines.push(`- 5-hour pace   [${bar(u.five.pct)}] ${fivePct}%${u.five.pct > 1 ? " - running hot" : ""}`);
     const fiveReset = u.five.resetsIn == null ? "window is empty" : `oldest drops off in ${fmtDur(u.five.resetsIn)}`;
     lines.push(`  ${fmtTokens(u.five.used)} / ${fmtTokens(u.five.cap)} tokens in · ${fiveReset}`);
     const sessPct = Math.round(u.session.pct * 100);
-    lines.push(`- session limit [${bar(u.session.pct)}] ${sessPct}%${u.session.pct > 1 ? " - over your limit" : ""}`);
+    lines.push(`- this chat     [${bar(u.session.pct)}] ${sessPct}%${u.session.pct > 1 ? " - running hot" : ""}`);
     const otherBit = u.session.otherCount > 0
       ? ` · ${fmtTokens(u.session.myCtx)} context here + ${fmtTokens(u.session.otherInput)} from ${u.session.otherCount} other session${u.session.otherCount === 1 ? "" : "s"}`
       : ` · ${fmtTokens(u.session.myCtx)} context here`;
     lines.push(`  ${fmtTokens(u.session.used)} / ${fmtTokens(u.session.cap)} tokens${otherBit}`);
-    lines.push("- use /reset-limits to set them back to zero");
+    lines.push("- /reset-insights <5h|week|session|all> clears a window");
     return lines.join("\n");
   }
 
@@ -279,12 +282,12 @@ export function createUsageStore(filePath: string | null) {
           cut(railRow(RAIL.branch, boldC(label.padEnd(LABEL)) + meter(pct) + " " + pctCell(pct)));
         // detail under a limit, on the same column as its meter
         const detail = (text: string) => cut(railRow(RAIL.line, " ".repeat(LABEL) + text));
-        const note = (pct: number, text: string) => (pct > 1 ? redC("over your limit, still going") : dimC(text));
+        const note = (pct: number, text: string) => (pct > 1 ? yellowC("running hot, keep going") : dimC(text));
 
         if (u.tier.off) {
           return [
-            cut(` ${RAIL.start} ${boldC("usage")} ${dimC("off")}`),
-            cut(railRow(RAIL.line, dimC("no limits shown · /tier brings them back"))),
+            cut(` ${RAIL.start} ${boldC("usage insights")} ${dimC("off")}`),
+            cut(railRow(RAIL.line, dimC("no insights shown · /level brings them back"))),
             cut(railRow(RAIL.branch, dimC("esc close"))),
           ];
         }
@@ -305,12 +308,12 @@ export function createUsageStore(filePath: string | null) {
 
         const out: string[] = [];
         // the section starts on the rail: the tier is the title, the scope sits at the right edge
-        const head = `${boldC("usage")} ${dimC("· " + u.tier.name)}`;
+        const head = `${boldC("usage insights")} ${dimC("· " + u.tier.name)}`;
         const scope = dimC("across models and sessions");
         const gap = Math.max(1, w - 3 - visibleWidth(head) - visibleWidth(scope));
         out.push(cut(` ${RAIL.start} ${head}${" ".repeat(gap)}${scope}`));
 
-        out.push(limit("5-hour", five.pct));
+        out.push(limit("5-hour pace", five.pct));
         out.push(detail(note(five.pct, fiveTxt)));
         out.push(limit("week", week.pct));
         out.push(detail(note(week.pct, weekTxt)));
@@ -320,7 +323,7 @@ export function createUsageStore(filePath: string | null) {
         out.push(cut(railRow(RAIL.line, "")));
         out.push(cut(railRow(RAIL.branch, dimC(thinkTxt + " · " + winTxt))));
         out.push(cut(railRow(RAIL.branch, dimC(rateTxt + " · " + timeTxt))));
-        out.push(cut(railRow(RAIL.branch, dimC("/reset-limit to zero them · esc close"))));
+        out.push(cut(railRow(RAIL.branch, dimC("/reset-insights <scope> · esc close"))));
         return out;
       },
       invalidate() {},

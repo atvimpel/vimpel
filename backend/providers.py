@@ -491,6 +491,9 @@ def openai_call(b, system, msgs, emit, use_tools=True):
     rs = getattr(_TL, "request_settings", {})
     if rs.get("temperature") is not None:
         body["temperature"] = max(0, min(2, float(rs["temperature"])))
+    if rs.get("max_tokens"):
+        key = "max_completion_tokens" if "openai.com" in str(b.get("url") or "") else "max_tokens"
+        body[key] = int(rs["max_tokens"])
     eff = getattr(_TL, "native_effort", None)
     if eff:
         body["reasoning_effort"] = "high" if eff == "max" else eff
@@ -563,7 +566,8 @@ def anthropic_call(b, system, msgs, emit, use_tools=True):
                 m.append({"role": "user", "content": imgs + ([{"type": "text", "text": txt}] if txt else [])})
             else:
                 m.append({"role": x["role"], "content": txt})
-    body = {"model": b["model"], "max_tokens": int(C.E("MAX_TOKENS", "8192")), "stream": True,
+    _budget = (getattr(_TL, "request_settings", None) or {}).get("max_tokens")
+    body = {"model": b["model"], "max_tokens": int(_budget or C.E("MAX_TOKENS", "8192")), "stream": True,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}], "messages": m}
     rs = getattr(_TL, "request_settings", {})
     if rs.get("temperature") is not None and not getattr(_TL, "native_effort", None):
@@ -683,8 +687,13 @@ def gemini_call(b, system, msgs, emit, use_tools=True):
     gen = {}
     if rs.get("temperature") is not None:
         gen["temperature"] = max(0, min(2, float(rs["temperature"])))
+    if rs.get("max_tokens"):
+        gen["maxOutputTokens"] = int(rs["max_tokens"])
     eff = getattr(_TL, "native_effort", None)
-    if "gemini-2.5" in model or "gemini-3" in model:
+    if rs.get("fast") and ("gemini-2.5" in model or "gemini-3" in model):
+        gen["thinkingConfig"] = {"includeThoughts": False, "thinkingBudget": 0} if "gemini-2.5" in model \
+            else {"includeThoughts": False, "thinkingLevel": "MINIMAL"}
+    elif "gemini-2.5" in model or "gemini-3" in model:
         tc = {"includeThoughts": True}
         if eff:
             if "gemini-2.5" in model:
@@ -793,17 +802,30 @@ def call(be, b, system, msgs, emit, use_tools=True):
     _TL.native_effort = level if native else None
     if hidden:
         _TL.native_effort = "minimal" if "gpt-5" in mname else "low"
+    fast = bool((getattr(_TL, "request_settings", None) or {}).get("fast"))
     if level in THINK_PROMPT and not native:
         system = system + "\n\n" + THINK_PROMPT[level]
-    elif not native:
+    elif not native and not fast:
+        # fast mode skips the planning preamble: it is extra text the model has to write first
         system = system + "\n\n" + PLAN_PROMPT
-    split = _ThinkSplit(emit)
+    # bolt means no visible reasoning. every reasoning event (reasoning_content, Claude thinking
+    # blocks, and <think> text split out below) is dropped before it reaches the client;
+    # the answer text still streams as before
+    bolt = str((getattr(_TL, "request_settings", None) or {}).get("bolt") or "off")
+    quiet = bolt != "off"
+
+    def out(o):
+        if quiet and isinstance(o, dict) and o.get("t") == "reasoning":
+            return
+        emit(o)
+
+    split = _ThinkSplit(out)
 
     def emit2(o):
         if isinstance(o, dict) and o.get("t") == "delta":
             split.feed(o.get("text") or "")
         else:
-            emit(o)
+            out(o)
 
     txt, calls = ADAPTERS.get(be, openai_call)(b, system, msgs, emit2, use_tools)
     split.flush()

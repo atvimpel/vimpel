@@ -76,14 +76,14 @@ export class PlanBar implements Component {
     const blocked = p.status === "blocked";
     const l = done ? n : clampCur(p.current, n);
 
-    const now = done ? "All steps done" : blocked ? "Progress blocked" : l ? p.steps[l - 1] : "Not started";
+    const now = done ? "all steps done, you legend" : blocked ? "stuck on something, hmm" : l ? p.steps[l - 1] : "not started yet";
     const chev = cyan(this.open ? "▾" : "▸");
 
     // closed: one line on the rail, no bar: just where things stand
     if (!this.open) return [truncateToWidth(railRow(RAIL.branch, `${chev} ${bold2(now)}  ${dim(`(${l}/${n})`)}`), width)];
 
     const dot = done ? green(RAIL.node) : blocked ? red(RAIL.node) : l ? cyan(RAIL.nodeNow) : dim(RAIL.nodeOpen);
-    const label = done ? "Progress complete" : blocked ? "Progress blocked" : "Progress";
+    const label = done ? "progress complete" : blocked ? "progress blocked" : "progress";
     const head = railRow(RAIL.branch, `${chev} ${dot} ${dim(label)}  ${bold2(now)}  ${dim(`${l}/${n}`)}`);
 
     const lines = [truncateToWidth(head, width)];

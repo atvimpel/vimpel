@@ -11,7 +11,7 @@ import type { ChatEvent } from "./client.ts";
 import { ThinkingBlock } from "./thinking.ts";
 import { toolArgSummary, toolResultSummary } from "./tool-summary.ts";
 import { RunStatusLine } from "./run-status.ts";
-import { RAIL } from "./layout.ts";
+import { RAIL, railRow } from "./layout.ts";
 import { toolVerb, thinkVerb, nextThinkVerb } from "./verbs.ts";
 import { basename } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -396,7 +396,8 @@ export class ToastBar implements Component {
   render(width: number): string[] {
     const line = this.manager.line(width);
     if (!line) return [];
-    return [truncateToWidth(line, width)];
+    // the toast hangs off the rail like a status line, so it reads as part of the timeline
+    return [truncateToWidth(railRow(RAIL.branch, line), width)];
   }
   invalidate() {}
 }
@@ -591,6 +592,9 @@ class StreamingReply implements Component {
       if (out.length) out.push(RAIL_LINE.trimEnd());
       out.push(...this.tailLines.lines.map(rail));
     }
+    // the reply's first line is its node on the timeline, in the accent colour so it
+    // reads as the agent's, while the prompt's node stays the user's
+    if (out.length) out[0] = " " + cyan(RAIL.node) + " " + out[0].slice(RAIL_LINE.length);
     return out;
   }
 
@@ -907,6 +911,12 @@ export class ChatView extends Container {
     this.status.clearLiveTool();
     this.status.setMode("IDLE");
     this.runStatus.stop();
+    // the last paragraph streams in as plain text; once the reply is over, render the whole
+    // thing as markdown so *italics*, **bold** and the rest show up
+    if (this.md && this.mdText.trim()) this.md.setText(replyText(this.mdText), true);
+    // the last paragraph streams in as plain text; once the reply is over, render the whole
+    // thing as markdown so *italics*, **bold** and the rest show up
+    if (this.md && this.mdText.trim()) this.md.setText(replyText(this.mdText), true);
     if (this.mdText.trim()) this.transcript.push({ role: "assistant", text: this.mdText });
     const run = this.run;
     let result = { ms: 0, bits: "", isError: false };

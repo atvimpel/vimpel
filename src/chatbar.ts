@@ -118,7 +118,7 @@ export function chatBarPlaceholder(maxw: number, now = Date.now()): string {
 }
 
 export function chatBarHint(maxw: number): string {
-  const hint = "type / for commands";
+  const hint = "type / for commands, i'm all ears";
   if (maxw < hint.length + 2) return "";
   return dimInk()(hint);
 }
@@ -165,11 +165,11 @@ export class QueueBar implements Component {
       const one = String(it.text || "").replace(/\s+/g, " ").trim();
       const head = i === 0 ? accent("  ⏎ queued ") : dimm("    queued ");
       if (i > 0) { out.push(clipAnsi(head + one, max)); continue; }
-      const hint = dimm(it.inject ? "going into the reply…" : "ctrl+↵ puts it in now");
+      const hint = dimm(it.inject ? "slipping it into the reply…" : "ctrl+↵ to jump the queue");
       const room = max - visLen(hint) - 2;
       out.push(joinLeftRight(clipAnsi(head + one, Math.max(12, room)), hint, max));
     }
-    if (items.length > 3) out.push(dimm(`    +${items.length - 3} more queued`));
+    if (items.length > 3) out.push(dimm(`    +${items.length - 3} more waiting, patience`));
     return out;
   }
 

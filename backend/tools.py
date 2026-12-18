@@ -118,10 +118,51 @@ def tier_for_model(model, explicit=None, ctx=None, cfg=None):
         pass
     return "small"
 
-def coerce_args(name, args):
+def _coerce_scalar(value, want):
+    """Turn '3' into 3 when the schema says integer, 'true' into True for boolean, etc.
+    Returns (value, ok). Values that can't be converted are left alone so the
+    validator can name the exact problem."""
+    if want == "integer" and isinstance(value, str):
+        try:
+            return int(value.strip()), True
+        except ValueError:
+            try:
+                f = float(value.strip())
+                return (int(f), True) if f.is_integer() else (value, False)
+            except ValueError:
+                return value, False
+    if want == "number" and isinstance(value, str):
+        try:
+            return float(value.strip()), True
+        except ValueError:
+            return value, False
+    if want == "boolean" and isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes"): return True, True
+        if low in ("false", "0", "no"): return False, True
+        return value, False
+    if want == "array" and isinstance(value, str) and value.strip().startswith("["):
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, list): return parsed, True
+        except ValueError:
+            pass
+    return value, True
+
+
+def coerce_args(name, args, tool=None):
+    """Repair the argument types models get wrong most often, before the call runs.
+
+    With the tool's schema, every string that should be an integer, number, boolean
+    or array is converted. Without it, the older named-key fixes still apply.
+    """
     if not isinstance(args, dict):
         return {}, "error: args must be a JSON object."
     out = dict(args)
+    props = ((tool or {}).get("parameters") or {}).get("properties") or {}
+    for key, spec in props.items():
+        if key in out and out[key] is not None:
+            out[key], _ = _coerce_scalar(out[key], (spec or {}).get("type"))
     for key in ("edits", "todos", "questions"):
         if key in out and isinstance(out[key], str) and out[key].strip():
             try:

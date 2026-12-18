@@ -8,23 +8,25 @@ export interface EffortDef {
   sub: string;
   rec?: boolean;
   warn?: string;
+  // hidden: only reached by holding right on the slider
+  hidden?: boolean;
 }
 
 export const EFFORTS: EffortDef[] = [
   { v: 1, name: "Low", sub: "quick answers, light thinking" },
-  { v: 2, name: "Mid", sub: "balanced for most chats, easy does it", rec: true },
-  { v: 3, name: "Intense", sub: "dig in, think harder" },
-  { v: 4, name: "Extra", sub: "go deeper than you've ever gone", warn: "uses more of your budget" },
-  { v: 5, name: "Hypercode", sub: "full send, uses more of your budget" },
+  { v: 2, name: "Mid", sub: "the sweet spot, easy does it", rec: true },
+  { v: 3, name: "Intense", sub: "ooh, let's really dig in" },
+  { v: 4, name: "Extra", sub: "deep end, we're going deep", warn: "eats more of your budget" },
+  { v: 5, name: "Hypercode", sub: "the top stop, unlocked by holding past Extra", hidden: true },
 ];
 
 export const EFFORT_NAMES = ["Low", "Mid", "Intense", "Extra", "Hypercode"] as const;
 export const EFFORT_SUBS = [
   "quick answers, light thinking",
-  "balanced for most chats, easy does it",
-  "dig in, think harder",
-  "go deeper than you've ever gone",
-  "full send, uses more of your budget",
+  "the sweet spot, easy does it",
+  "ooh, let's really dig in",
+  "deep end, we're going deep",
+  "full send, eats more of your budget",
 ] as const;
 
 export const EFFORT_REASONING: (string | null)[] = [null, "low", "medium", "high", "high", "max"];
@@ -66,13 +68,14 @@ export function effortSummary(level: unknown): string {
 export function parseEffort(input: string): EffortLevel | null {
   const q = String(input ?? "").trim().toLowerCase();
   if (!q) return null;
-  if (/^[1-5]$/.test(q)) return Number(q) as EffortLevel;
+  // 5 (hypercode) is not typed; it is only reached by holding right on the slider
+  if (/^[1-4]$/.test(q)) return Number(q) as EffortLevel;
   const byName: Record<string, EffortLevel> = {
     low: 1,
     medium: 2, med: 2, mid: 2, balanced: 2,
     high: 3, intense: 3,
     extra: 4,
-    hypercode: 5, hyper: 5, max: 5, maximum: 5,
+    // hypercode is not typed: it is only reached by holding right on the slider
   };
   return byName[q] ?? null;
 }

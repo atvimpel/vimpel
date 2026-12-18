@@ -5,7 +5,7 @@ const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 // the thinking block hangs off the reply: its text sits one step in from the rail
 // body text sits at the same column as the tool children's titles (col 6)
 const INDENT = " " + RAIL.line + "    ";  // 6 cells: text lands on col 6
-const HINT = "ctrl+t";
+const HINT = "ctrl+t peek";
 
 function wrap(par: string, w: number): string[] {
   const words = par.split(/\s+/).filter(Boolean);

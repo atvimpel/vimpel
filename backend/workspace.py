@@ -16,6 +16,7 @@ import json, os, shutil, uuid
 
 from backend import config as C
 from backend import pdf as PDF
+from backend import agents as AG
 
 
 # --------------------------------------------------------------------------
@@ -119,12 +120,15 @@ def _rename_pieces_folders():
 # --------------------------------------------------------------------------
 # --------------------------------------------------------------------------
 def list_workspace_ids():
-    """Every chat folder on disk."""
+    """Every conversation on disk: the data folder's own, plus those in agents' .sessions folders."""
+    ids = set()
     try:
-        return sorted(d for d in os.listdir(C.WS_ROOT)
-                      if os.path.isdir(os.path.join(C.WS_ROOT, d)) and d != C.SHARED_WS)
+        ids.update(d for d in os.listdir(C.WS_ROOT)
+                   if os.path.isdir(os.path.join(C.WS_ROOT, d)) and d != C.SHARED_WS)
     except OSError:
-        return []
+        pass
+    ids.update(AG.bound_session_ids())
+    return sorted(ids)
 
 
 def load_session(sid):
@@ -137,21 +141,46 @@ def load_session(sid):
     return C.load(p, None)
 
 
+def _meta_path(sid):
+    return os.path.join(C.workspace_dir(sid), "meta.json")
+
+
+def _summary(sid, s):
+    return {"id": sid, "title": s.get("title", ""), "project": s.get("project"), "folder": s.get("folder"),
+            "pinned": s.get("pinned", False), "archived": s.get("archived", False),
+            "temporary": bool(s.get("temporary")),
+            "model": (s.get("settings") or {}).get("model") or ""}
+
+
 def save_session(sid, obj):
     C.ensure_workspace(sid)
     C.save(C.ws_session_path(sid), obj)
+    # the sidebar reads this small file, not the whole transcript
+    C.save(_meta_path(sid), _summary(sid, obj))
     return obj
 
 
 def list_sessions():
-    """Sidebar summary of every chat, newest first."""
+    """Sidebar summary of every chat, newest first.
+
+    Reads each chat's small meta.json. A chat saved before meta.json existed is
+    read in full once, and its meta.json is written so the next listing is fast.
+    """
     out = []
     for sid in list_workspace_ids():
-        s = load_session(sid)
-        if not s:
+        meta = C.load(_meta_path(sid), None)
+        if meta is None:
+            s = load_session(sid)
+            if not s:
+                continue
+            meta = _summary(sid, s)
+            try:
+                C.save(_meta_path(sid), meta)
+            except OSError:
+                pass
+        if meta.get("temporary"):
             continue
-        if s.get("temporary"):
-            continue
+        s = meta
         p = C.ws_session_path(sid)
         try:
             updated = int(os.path.getmtime(p) * 1000)
@@ -164,7 +193,7 @@ def list_sessions():
         out.append({"id": sid, "title": s.get("title", ""), "updated": updated,
                     "project": s.get("project"), "folder": s.get("folder"),
                     "pinned": s.get("pinned", False), "archived": s.get("archived", False),
-                    "model": (s.get("settings") or {}).get("model") or "",
+                    "model": s.get("model") or "",
                     "workdir": wd})
     out.sort(key=lambda x: -x["updated"])
     return out
@@ -333,7 +362,7 @@ def claim_attachments(sid, files):
 
 # --------------------------------------------------------------------------
 # --------------------------------------------------------------------------
-INTERNAL = {"pieces", "artifacts", "attachments", "library", "session.json"}
+INTERNAL = {"pieces", "artifacts", "attachments", "library", "session.json", "meta.json", ".sessions", ".soul"}
 
 def workspace_files(sid):
     """Plain files sitting in the workspace root — the script's output."""

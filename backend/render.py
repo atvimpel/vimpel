@@ -12,7 +12,7 @@ from backend import config as C
 
 
 def render_page_playwright(url=None, html=None, width=1280, height=800,
-                          full_page=False, wait_ms=1000, screenshot_path=None,
+                          full_page=False, wait_ms=300, screenshot_path=None,
                           limit=20000):
     u = (url or "").strip() if url else None
     from playwright.sync_api import sync_playwright
